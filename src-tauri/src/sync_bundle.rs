@@ -945,14 +945,14 @@ pub async fn fetch_lan_sync_bundle(
   .await
   .map_err(|_| {
     if cfg!(target_os = "android") {
-      "连接发送端超时，请确认两台设备在同一局域网且未关闭共享弹窗，并在系统设置中授予叠号“本地网络”权限".to_string()
+      "连接发送端超时，请确认两台设备在同一局域网且未关闭共享弹窗，并在系统设置中授予森罗星群“本地网络”权限".to_string()
     } else {
       "连接发送端超时，请确认两台设备在同一局域网且未关闭共享弹窗".to_string()
     }
   })?
   .map_err(|e| {
     if cfg!(target_os = "android") && e.kind() == std::io::ErrorKind::PermissionDenied {
-      format!("无法连接到 {ip}:{port}：{e}（请在系统设置中授予叠号“本地网络”权限）")
+      format!("无法连接到 {ip}:{port}：{e}（请在系统设置中授予森罗星群“本地网络”权限）")
     } else {
       format!("无法连接到 {ip}:{port}：{e}")
     }
@@ -2065,7 +2065,7 @@ pub async fn upload_cloud_sync_bundle(
           "POST",
           "https://api.github.com/gists".to_string(),
           serde_json::json!({
-            "description": "Diehao Encrypted Cloud Sync Vault (AES-256-GCM)",
+            "description": "Senluo Encrypted Cloud Sync Vault (AES-256-GCM)",
             "public": false,
             "files": files_obj
           })
@@ -2294,7 +2294,7 @@ pub fn normalize_webdav_target(
 ) -> Result<(String, String, String), String> {
   let trimmed_url = raw_url.trim();
   if trimmed_url.is_empty() {
-    return Err("请填写 WebDAV 服务地址（如 https://dav.jianguoyun.com/dav/diehao/）".to_string());
+    return Err("请填写 WebDAV 服务地址（如 https://dav.jianguoyun.com/dav/senluo/）".to_string());
   }
   let mut parsed = Url::parse(trimmed_url).map_err(|_| "WebDAV 服务地址格式无效".to_string())?;
   let scheme = parsed.scheme().to_ascii_lowercase();
@@ -2440,7 +2440,7 @@ pub async fn test_webdav_connection(
     return Err("WebDAV 认证失败，请检查账号或应用密码".to_string());
   }
   if head_status == 403 {
-    return Err("WebDAV 目标目录无访问权限（HTTP 403），如使用坚果云请指定子目录（例如 /dav/diehao/）".to_string());
+    return Err("WebDAV 目标目录无访问权限（HTTP 403），如使用坚果云请指定子目录（例如 /dav/senluo/）".to_string());
   }
   let file_exists = (200..300).contains(&head_status);
   let message = if file_exists {
@@ -2557,9 +2557,9 @@ pub async fn upload_webdav_bundle(
           "上传到 WebDAV 失败（HTTP 405）：远端路径「{clean_filename}」是已存在的目录，请将目录填在 WebDAV 地址中，文件名填具体文件（如 maam-sync.maam）"
         ))
       } else if is_webdav_root_dir_url(&base_dir_url) && !clean_filename.contains('/') {
-        Err("上传到 WebDAV 失败（HTTP 405）：根目录不允许直接写入文件，请在 WebDAV 地址末尾加上子目录（如 …/dav/diehao/）".to_string())
+        Err("上传到 WebDAV 失败（HTTP 405）：根目录不允许直接写入文件，请在 WebDAV 地址末尾加上子目录（如 …/dav/senluo/）".to_string())
       } else {
-        Err("上传到 WebDAV 失败（HTTP 405）：服务端拒绝写入该路径，请检查 WebDAV 地址是否包含独立子目录（如 /dav/diehao/）以及账号写权限".to_string())
+        Err("上传到 WebDAV 失败（HTTP 405）：服务端拒绝写入该路径，请检查 WebDAV 地址是否包含独立子目录（如 /dav/senluo/）以及账号写权限".to_string())
       }
     }
     _ => Err(format!("上传到 WebDAV 失败（HTTP {status}）")),
@@ -2764,7 +2764,7 @@ mod tests {
     assert!(normalize_cloudflare_slot_target("https://sync.example.workers.dev", "bad/slot", "12345678").is_err());
 
     assert_eq!(
-      normalize_github_gist_id("https://gist.github.com/ldjx7/0123456789abcdef0123456789abcdef")
+      normalize_github_gist_id("https://gist.github.com/babyfengfjx/0123456789abcdef0123456789abcdef")
         .unwrap()
         .as_deref(),
       Some("0123456789abcdef0123456789abcdef")
@@ -2878,6 +2878,6 @@ mod tests {
     assert!(is_webdav_root_dir_url("https://dav.jianguoyun.com/dav/"));
     assert!(is_webdav_root_dir_url("https://example.com/WebDAV/"));
     assert!(is_webdav_root_dir_url("https://example.com/"));
-    assert!(!is_webdav_root_dir_url("https://dav.jianguoyun.com/dav/diehao/"));
+    assert!(!is_webdav_root_dir_url("https://dav.jianguoyun.com/dav/senluo/"));
   }
 }

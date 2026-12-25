@@ -9,7 +9,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::{Mutex, OnceCell};
 use url::Url;
 
-const PRO_PUBLIC_KEY_B64: &str = match option_env!("DIEHAO_PRO_PUBLIC_KEY_B64") {
+const PRO_PUBLIC_KEY_B64: &str = match option_env!("SENLUO_PRO_PUBLIC_KEY_B64") {
   Some(v) => v,
   None => "",
 };
@@ -480,7 +480,7 @@ fn shared_http_client() -> Result<&'static reqwest::Client, String> {
   let res = SHARED_HTTP_CLIENT.get_or_init(|| {
     crate::platform::new_reqwest_client_builder()
       .user_agent(format!(
-        "multi-agent-account-manager/{}",
+        "senluo-constellation/{}",
         env!("CARGO_PKG_VERSION")
       ))
       .build()
@@ -1593,7 +1593,7 @@ mod tests {
   #[tokio::test]
   async fn fallback_cached_sponsors_no_cold_start_and_respects_expiry_and_scope() {
     let lock = Mutex::new(None);
-    let key = "https://api.diehao.top|anon|zh-CN";
+    let key = "https://api.senluo.top|anon|zh-CN";
     assert!(!fallback_cached_sponsors(&lock, key, 0).await.enabled);
 
     let future_end = now_ms_i64() + 60_000;
@@ -1610,7 +1610,7 @@ mod tests {
     assert!(hit.enabled);
     assert_eq!(hit.items.len(), 1);
 
-    assert!(!fallback_cached_sponsors(&lock, "https://api.diehao.top|tok1|zh-CN", 0).await.enabled);
+    assert!(!fallback_cached_sponsors(&lock, "https://api.senluo.top|tok1|zh-CN", 0).await.enabled);
 
     let expired_payload = sample_payload(now_ms_i64() - 1000);
     lock.lock().await.as_mut().unwrap().payload = expired_payload;

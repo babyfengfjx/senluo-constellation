@@ -34,8 +34,8 @@ func writeError(buf *C.char, capacity C.size_t, msg string) {
 	s[n] = 0
 }
 
-//export DiehaoSingBoxStart
-func DiehaoSingBoxStart(config *C.char, errorBuffer *C.char, errorCapacity C.size_t) (handle C.size_t) {
+//export SenluoSingBoxStart
+func SenluoSingBoxStart(config *C.char, errorBuffer *C.char, errorCapacity C.size_t) (handle C.size_t) {
 	defer func() {
 		if recover() != nil {
 			writeError(errorBuffer, errorCapacity, "sing-box 初始化异常")
@@ -69,8 +69,8 @@ func DiehaoSingBoxStart(config *C.char, errorBuffer *C.char, errorCapacity C.siz
 	return C.size_t(cgo.NewHandle(instance))
 }
 
-//export DiehaoSingBoxStop
-func DiehaoSingBoxStop(rawHandle C.size_t) {
+//export SenluoSingBoxStop
+func SenluoSingBoxStop(rawHandle C.size_t) {
 	if rawHandle == 0 {
 		return
 	}

@@ -1,4 +1,4 @@
-package com.ldjx.accountmanager
+package com.senluo.constellation
 
 import android.content.Context
 import android.net.Uri

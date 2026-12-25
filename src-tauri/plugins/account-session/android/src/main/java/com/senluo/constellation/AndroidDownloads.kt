@@ -1,4 +1,4 @@
-package com.ldjx.accountmanager
+package com.senluo.constellation
 
 import android.Manifest
 import android.content.ContentValues
@@ -86,7 +86,7 @@ internal object AndroidDownloads {
                     val imgValues = ContentValues().apply {
                         put(MediaStore.Images.Media.DISPLAY_NAME, filename)
                         put(MediaStore.Images.Media.MIME_TYPE, effectiveMime)
-                        put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Diehao/")
+                        put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Senluo/")
                         put(MediaStore.Images.Media.IS_PENDING, 1)
                     }
                     runCatching {
@@ -97,7 +97,7 @@ internal object AndroidDownloads {
                     val videoValues = ContentValues().apply {
                         put(MediaStore.Video.Media.DISPLAY_NAME, filename)
                         put(MediaStore.Video.Media.MIME_TYPE, effectiveMime)
-                        put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/Diehao/")
+                        put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/Senluo/")
                         put(MediaStore.Video.Media.IS_PENDING, 1)
                     }
                     runCatching {
@@ -136,8 +136,8 @@ internal object AndroidDownloads {
                     }
                 }.getOrNull()?.takeIf { it.isNotBlank() } ?: filename
                 val subdir = when (usedGalleryKind) {
-                    GalleryKind.IMAGE -> "Pictures/Diehao"
-                    GalleryKind.VIDEO -> "Movies/Diehao"
+                    GalleryKind.IMAGE -> "Pictures/Senluo"
+                    GalleryKind.VIDEO -> "Movies/Senluo"
                     GalleryKind.NONE -> null
                 }
                 return Saved(
@@ -158,8 +158,8 @@ internal object AndroidDownloads {
             PackageManager.PERMISSION_GRANTED && Environment.getExternalStorageState() == Environment.MEDIA_MOUNTED
         val usedGalleryKind = if (publicDownloads) galleryKind else GalleryKind.NONE
         val directory = when {
-            usedGalleryKind == GalleryKind.IMAGE -> File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "Diehao")
-            usedGalleryKind == GalleryKind.VIDEO -> File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), "Diehao")
+            usedGalleryKind == GalleryKind.IMAGE -> File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "Senluo")
+            usedGalleryKind == GalleryKind.VIDEO -> File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), "Senluo")
             publicDownloads -> Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
             else -> context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: File(context.filesDir, "Download")
         }
@@ -188,8 +188,8 @@ internal object AndroidDownloads {
             FileProvider.getUriForFile(context, "${context.packageName}.downloadprovider", file)
         }.getOrNull()
         val subdir = when (usedGalleryKind) {
-            GalleryKind.IMAGE -> "Pictures/Diehao"
-            GalleryKind.VIDEO -> "Movies/Diehao"
+            GalleryKind.IMAGE -> "Pictures/Senluo"
+            GalleryKind.VIDEO -> "Movies/Senluo"
             GalleryKind.NONE -> null
         }
         return Saved(

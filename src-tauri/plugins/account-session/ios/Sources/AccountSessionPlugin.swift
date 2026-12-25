@@ -1361,7 +1361,7 @@ public class AccountSessionPlugin: Plugin {
   }
 
   @objc public func getDeviceIdentity(_ invoke: Invoke) {
-    let service = "com.ldjx.accountmanager.device"
+    let service = "com.senluo.constellation.device"
     let account = "stable_device_id"
     let stableId = Self.loadOrCreateKeychainDeviceId(service: service, account: account)
     DispatchQueue.main.async {
@@ -1473,17 +1473,17 @@ public class AccountSessionPlugin: Plugin {
             IosMediaSaver.saveMediaFileToPhotoLibrary(fileUrl: destination, kind: mediaKind) { savedToPhotos in
               if savedToPhotos {
                 invoke.resolve(SaveDownloadResult(
-                  location: AccountSessionLanguage.text("相册 & 文件/叠号/Downloads/\(finalName)", "Photos & Files/叠号/Downloads/\(finalName)")
+                  location: AccountSessionLanguage.text("相册 & 文件/森罗星群/Downloads/\(finalName)", "Photos & Files/森罗星群/Downloads/\(finalName)")
                 ))
               } else {
                 if let presenter = self?.resolvePresenterViewController() {
                   IosMediaSaver.presentShareSheet(fileUrl: destination, from: presenter)
                 }
-                invoke.resolve(SaveDownloadResult(location: "叠号/Downloads/\(finalName)"))
+                invoke.resolve(SaveDownloadResult(location: "森罗星群/Downloads/\(finalName)"))
               }
             }
           } else {
-            invoke.resolve(SaveDownloadResult(location: "叠号/Downloads/\(finalName)"))
+            invoke.resolve(SaveDownloadResult(location: "森罗星群/Downloads/\(finalName)"))
           }
         } catch {
           invoke.reject(AccountSessionLanguage.text(

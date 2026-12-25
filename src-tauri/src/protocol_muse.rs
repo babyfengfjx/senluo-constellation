@@ -4447,7 +4447,7 @@ async fn resolve_muse_media_candidates(
               })
               .unwrap_or_else(|| "bin".to_string());
             let tmp_name = format!(
-              "diehao-muse-media-{}.{raw_ext}",
+              "senluo-muse-media-{}.{raw_ext}",
               uuid::Uuid::new_v4().simple()
             );
             let tmp_path = std::env::temp_dir().join(&tmp_name);
@@ -5497,7 +5497,7 @@ fn cleanup_muse_temp_media(media: &[GroupMediaAttachment]) {
   let temp_dir = std::env::temp_dir();
   for item in media {
     if let Some(raw_name) = item.url.trim().strip_prefix("muse-temp://") {
-      if raw_name.starts_with("diehao-muse-media-")
+      if raw_name.starts_with("senluo-muse-media-")
         && !raw_name.contains('/')
         && !raw_name.contains('\\')
         && !raw_name.contains(':')
@@ -8348,7 +8348,7 @@ fn side_chat_account_lock(account_uuid: &str) -> Arc<tokio::sync::Mutex<()>> {
   )
 }
 
-pub const BRAIN_SIDE_CHAT_TITLE: &str = "叠号内置大脑旁聊";
+pub const BRAIN_SIDE_CHAT_TITLE: &str = "森罗星群内置大脑旁聊";
 
 pub async fn send_side_chat_prompt(
   account_uuid: &str,
@@ -8356,7 +8356,7 @@ pub async fn send_side_chat_prompt(
   cookie_header: &str,
   prompt: &str,
 ) -> ProtocolOutcome<ProtocolReply> {
-  send_side_chat_prompt_with_title(account_uuid, "叠号翻译旁聊", proxy_url, cookie_header, prompt)
+  send_side_chat_prompt_with_title(account_uuid, "森罗星群翻译旁聊", proxy_url, cookie_header, prompt)
     .await
 }
 

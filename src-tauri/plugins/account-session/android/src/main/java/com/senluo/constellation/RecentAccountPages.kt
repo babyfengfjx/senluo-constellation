@@ -1,4 +1,4 @@
-package com.ldjx.accountmanager
+package com.senluo.constellation
 
 import android.app.ActivityManager
 import android.content.ComponentCallbacks2

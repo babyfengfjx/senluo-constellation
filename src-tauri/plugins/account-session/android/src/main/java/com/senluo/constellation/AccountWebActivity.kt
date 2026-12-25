@@ -1,4 +1,4 @@
-package com.ldjx.accountmanager
+package com.senluo.constellation
 
 import android.Manifest
 import android.annotation.SuppressLint
@@ -2375,7 +2375,7 @@ class AccountWebActivity : AppCompatActivity() {
         if (view == null) return
         view.setDownloadListener(null)
         view.removeJavascriptInterface(ANDROID_DOWNLOAD_BRIDGE_NAME)
-        view.removeJavascriptInterface("__diehaoDesktop")
+        view.removeJavascriptInterface("__senluoDesktop")
         if (retain && spec != null) {
             runCatching { view.stopLoading() }
             view.visibility = View.INVISIBLE
@@ -2465,7 +2465,7 @@ class AccountWebActivity : AppCompatActivity() {
         }
         wv.addJavascriptInterface(blobBridge, ANDROID_DOWNLOAD_BRIDGE_NAME)
         if (!isPopup) {
-            wv.addJavascriptInterface(desktopBridge, "__diehaoDesktop")
+            wv.addJavascriptInterface(desktopBridge, "__senluoDesktop")
         }
         wv.setDownloadListener(DownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
             handleDownloadRequest(wv, spec, url, userAgent, contentDisposition, mimeType, isPopup)
@@ -3217,7 +3217,7 @@ class AccountWebActivity : AppCompatActivity() {
             put("hostName", AccountSessionLanguage.text("本机", "Local"))
             put("summaryText", AccountSessionLanguage.text("用户已拒绝在远程电脑执行该操作", "User declined remote desktop action"))
         }.toString()
-        evaluateMainWebViewJs("window.__diehaoOnDesktopResult && window.__diehaoOnDesktopResult($reqJson, $payload);")
+        evaluateMainWebViewJs("window.__senluoOnDesktopResult && window.__senluoOnDesktopResult($reqJson, $payload);")
     }
 
     private inner class AndroidDesktopBridge {

@@ -262,7 +262,7 @@ impl StdioMcpSession {
       "params": {
         "protocolVersion": "2024-11-05",
         "capabilities": {},
-        "clientInfo": { "name": "diehao", "version": env!("CARGO_PKG_VERSION") }
+        "clientInfo": { "name": "senluo", "version": env!("CARGO_PKG_VERSION") }
       }
     });
     let notify_init = json!({
@@ -364,7 +364,7 @@ async fn http_initialize_session(
       "params": {
         "protocolVersion": "2024-11-05",
         "capabilities": {},
-        "clientInfo": { "name": "diehao", "version": env!("CARGO_PKG_VERSION") }
+        "clientInfo": { "name": "senluo", "version": env!("CARGO_PKG_VERSION") }
       }
     }),
     None,
@@ -770,7 +770,7 @@ pub fn build_openai_tool_schemas_with_mcp(
   base_schemas: &[Value],
   mcp_schemas: &[Value],
 ) -> Vec<Value> {
-  let studio_schemas: Vec<Value> = diehao_studio_tools_to_mcp_list()
+  let studio_schemas: Vec<Value> = senluo_studio_tools_to_mcp_list()
     .into_iter()
     .map(|t| {
       json!({
@@ -825,16 +825,16 @@ struct LocalMcpTaskRecord {
 
 type LocalMcpTaskMap = Arc<tokio::sync::Mutex<HashMap<String, LocalMcpTaskRecord>>>;
 
-pub fn diehao_studio_tools_to_mcp_list() -> Vec<Value> {
+pub fn senluo_studio_tools_to_mcp_list() -> Vec<Value> {
   vec![
     json!({
-      "name": "diehao_studio_list_projects",
-      "description": "列出叠号创意工作台（Studio）的无限画布项目与能力池。",
+      "name": "senluo_studio_list_projects",
+      "description": "列出森罗星群创意工作台（Studio）的无限画布项目与能力池。",
       "inputSchema": { "type": "object", "properties": {} }
     }),
     json!({
-      "name": "diehao_studio_create_workflow",
-      "description": "在叠号创意工作台（无限画布）自动创建多节点工作流并自动排版连线，可选自动运行。节点类型支持 text/asset/ai_write/ai_image/pick_image/ai_video/export。",
+      "name": "senluo_studio_create_workflow",
+      "description": "在森罗星群创意工作台（无限画布）自动创建多节点工作流并自动排版连线，可选自动运行。节点类型支持 text/asset/ai_write/ai_image/pick_image/ai_video/export。",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -878,7 +878,7 @@ pub fn diehao_studio_tools_to_mcp_list() -> Vec<Value> {
       }
     }),
     json!({
-      "name": "diehao_studio_run_workflow",
+      "name": "senluo_studio_run_workflow",
       "description": "启动指定的创意工作台画布项目运行。",
       "inputSchema": {
         "type": "object",
@@ -891,7 +891,7 @@ pub fn diehao_studio_tools_to_mcp_list() -> Vec<Value> {
       }
     }),
     json!({
-      "name": "diehao_studio_get_status",
+      "name": "senluo_studio_get_status",
       "description": "查询指定创意工作台画布项目的节点状态与已完成产物的本地文件路径。",
       "inputSchema": {
         "type": "object",
@@ -904,11 +904,11 @@ pub fn diehao_studio_tools_to_mcp_list() -> Vec<Value> {
   ]
 }
 
-pub fn diehao_tools_to_mcp_list() -> Vec<Value> {
+pub fn senluo_tools_to_mcp_list() -> Vec<Value> {
   let mut list = vec![
     json!({
-      "name": "diehao_list_accounts",
-      "description": "查询叠号中已登录的 AI 账号列表、在线状态、剩余额度与支持能力（严格脱敏，不包含 Cookie、Token 或代理凭证）。",
+      "name": "senluo_list_accounts",
+      "description": "查询森罗星群中已登录的 AI 账号列表、在线状态、剩余额度与支持能力（严格脱敏，不包含 Cookie、Token 或代理凭证）。",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -918,8 +918,8 @@ pub fn diehao_tools_to_mcp_list() -> Vec<Value> {
       }
     }),
     json!({
-      "name": "diehao_ask_account",
-      "description": "调用叠号中的指定 AI 账号（或按平台自动优选在线且额度充足的账号）发送消息并等待回复。支持传入本地附件路径（参考图/文档）。",
+      "name": "senluo_ask_account",
+      "description": "调用森罗星群中的指定 AI 账号（或按平台自动优选在线且额度充足的账号）发送消息并等待回复。支持传入本地附件路径（参考图/文档）。",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -938,8 +938,8 @@ pub fn diehao_tools_to_mcp_list() -> Vec<Value> {
       }
     }),
     json!({
-      "name": "diehao_start_task",
-      "description": "异步提交耗时任务（如生图、图生视频）到叠号指定账号，立即返回 task_id，后续可用 diehao_get_task 轮询进度与本地成片路径。",
+      "name": "senluo_start_task",
+      "description": "异步提交耗时任务（如生图、图生视频）到森罗星群指定账号，立即返回 task_id，后续可用 senluo_get_task 轮询进度与本地成片路径。",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -957,8 +957,8 @@ pub fn diehao_tools_to_mcp_list() -> Vec<Value> {
       }
     }),
     json!({
-      "name": "diehao_get_task",
-      "description": "根据 task_id 查询通过 diehao_start_task / diehao_ask_account / diehao_send_group 提交的任务状态、文本回复与已缓存媒体的绝对路径。",
+      "name": "senluo_get_task",
+      "description": "根据 task_id 查询通过 senluo_start_task / senluo_ask_account / senluo_send_group 提交的任务状态、文本回复与已缓存媒体的绝对路径。",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -968,16 +968,16 @@ pub fn diehao_tools_to_mcp_list() -> Vec<Value> {
       }
     }),
     json!({
-      "name": "diehao_list_groups",
-      "description": "列出叠号中的多 Agent 群聊及其脱敏成员信息。",
+      "name": "senluo_list_groups",
+      "description": "列出森罗星群中的多 Agent 群聊及其脱敏成员信息。",
       "inputSchema": {
         "type": "object",
         "properties": {}
       }
     }),
     json!({
-      "name": "diehao_send_group",
-      "description": "向叠号多 Agent 群聊发送消息并触发群内成员协作回复。wait_timeout_secs=0 时立即异步返回 task_id。",
+      "name": "senluo_send_group",
+      "description": "向森罗星群多 Agent 群聊发送消息并触发群内成员协作回复。wait_timeout_secs=0 时立即异步返回 task_id。",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -995,8 +995,8 @@ pub fn diehao_tools_to_mcp_list() -> Vec<Value> {
       }
     }),
     json!({
-      "name": "diehao_list_notes",
-      "description": "搜索或列出叠号笔记本中的笔记条目。",
+      "name": "senluo_list_notes",
+      "description": "搜索或列出森罗星群笔记本中的笔记条目。",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -1006,8 +1006,8 @@ pub fn diehao_tools_to_mcp_list() -> Vec<Value> {
       }
     }),
     json!({
-      "name": "diehao_upsert_note",
-      "description": "新建或更新叠号笔记本中的一条笔记（可用于跨 Agent 共享记忆与上下文）。",
+      "name": "senluo_upsert_note",
+      "description": "新建或更新森罗星群笔记本中的一条笔记（可用于跨 Agent 共享记忆与上下文）。",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -1025,7 +1025,7 @@ pub fn diehao_tools_to_mcp_list() -> Vec<Value> {
       }
     }),
   ];
-  list.extend(diehao_studio_tools_to_mcp_list());
+  list.extend(senluo_studio_tools_to_mcp_list());
   list
 }
 
@@ -1120,7 +1120,7 @@ fn resolve_target_account<'a>(
     .filter(|a| a.auth_state != AuthState::LoggedOut)
     .collect();
   if candidates.is_empty() {
-    return Err("未找到可用的在线账号，请先在叠号中登录账号".to_string());
+    return Err("未找到可用的在线账号，请先在森罗星群中登录账号".to_string());
   }
   candidates.sort_by_key(|a| {
     let online_rank = if a.auth_state == AuthState::Authenticated { 0u8 } else { 1u8 };
@@ -1339,17 +1339,17 @@ async fn snapshot_task_result(
   })
 }
 
-async fn execute_diehao_mcp_tool(
+async fn execute_senluo_mcp_tool(
   app: &AppHandle,
   mgr: &Arc<SessionManager>,
   tasks: &LocalMcpTaskMap,
   tool_name: &str,
   args: &Value,
 ) -> Result<Value, String> {
-  execute_diehao_mcp_tool_with_exclude(app, mgr, tasks, tool_name, args, None).await
+  execute_senluo_mcp_tool_with_exclude(app, mgr, tasks, tool_name, args, None).await
 }
 
-async fn execute_diehao_mcp_tool_with_exclude(
+async fn execute_senluo_mcp_tool_with_exclude(
   app: &AppHandle,
   mgr: &Arc<SessionManager>,
   tasks: &LocalMcpTaskMap,
@@ -1358,7 +1358,7 @@ async fn execute_diehao_mcp_tool_with_exclude(
   exclude_key: Option<&crate::storage::AccountKey>,
 ) -> Result<Value, String> {
   match tool_name {
-    "diehao_list_accounts" => {
+    "senluo_list_accounts" => {
       let snap = mgr.get_snapshot().await;
       let provider_filter = args
         .get("provider_id")
@@ -1436,7 +1436,7 @@ async fn execute_diehao_mcp_tool_with_exclude(
       }
       Ok(json!({ "count": items.len(), "accounts": items }))
     }
-    "diehao_ask_account" | "diehao_start_task" => {
+    "senluo_ask_account" | "senluo_start_task" => {
       let prompt = args
         .get("prompt")
         .and_then(|v| v.as_str())
@@ -1523,7 +1523,7 @@ async fn execute_diehao_mcp_tool_with_exclude(
       };
       store_mcp_task(tasks, rec.clone()).await;
 
-      if tool_name == "diehao_start_task" {
+      if tool_name == "senluo_start_task" {
         return Ok(json!({
           "task_id": task_id,
           "status": "submitted",
@@ -1551,7 +1551,7 @@ async fn execute_diehao_mcp_tool_with_exclude(
         tokio::time::sleep(Duration::from_millis(500)).await;
       }
     }
-    "diehao_get_task" => {
+    "senluo_get_task" => {
       let task_id = args
         .get("task_id")
         .and_then(|v| v.as_str())
@@ -1566,7 +1566,7 @@ async fn execute_diehao_mcp_tool_with_exclude(
         .ok_or_else(|| format!("未找到任务「{task_id}」"))?;
       Ok(snapshot_task_result(app, mgr, &rec).await)
     }
-    "diehao_list_groups" => {
+    "senluo_list_groups" => {
       let snap = mgr.get_snapshot().await;
       let groups: Vec<Value> = snap
         .group_chats
@@ -1606,7 +1606,7 @@ async fn execute_diehao_mcp_tool_with_exclude(
         .collect();
       Ok(json!({ "count": groups.len(), "groups": groups }))
     }
-    "diehao_send_group" => {
+    "senluo_send_group" => {
       let content = args
         .get("content")
         .and_then(|v| v.as_str())
@@ -1696,7 +1696,7 @@ async fn execute_diehao_mcp_tool_with_exclude(
         tokio::time::sleep(Duration::from_millis(500)).await;
       }
     }
-    "diehao_list_notes" => {
+    "senluo_list_notes" => {
       let snap = mgr.get_snapshot().await;
       let q = args
         .get("query")
@@ -1735,7 +1735,7 @@ async fn execute_diehao_mcp_tool_with_exclude(
         .collect();
       Ok(json!({ "count": items.len(), "notes": items }))
     }
-    "diehao_upsert_note" => {
+    "senluo_upsert_note" => {
       let id = args.get("id").and_then(|v| v.as_str());
       let title = args
         .get("title")
@@ -1770,13 +1770,13 @@ async fn execute_diehao_mcp_tool_with_exclude(
       });
       Ok(json!({ "ok": true, "note": latest }))
     }
-    "diehao_studio_list_projects"
-    | "diehao_studio_create_workflow"
-    | "diehao_studio_run_workflow"
-    | "diehao_studio_get_status" => {
+    "senluo_studio_list_projects"
+    | "senluo_studio_create_workflow"
+    | "senluo_studio_run_workflow"
+    | "senluo_studio_get_status" => {
       crate::extensions::execute_studio_mcp_tool(app, mgr, tool_name, args).await
     }
-    other => Err(format!("未知的叠号 MCP 工具: {other}")),
+    other => Err(format!("未知的森罗星群 MCP 工具: {other}")),
   }
 }
 
@@ -1837,17 +1837,17 @@ fn shared_brain_task_map() -> &'static LocalMcpTaskMap {
 pub fn is_brain_orchestration_tool(name: &str) -> bool {
   matches!(
     name,
-    "diehao_list_accounts"
-      | "diehao_ask_account"
-      | "diehao_start_task"
-      | "diehao_get_task"
-      | "diehao_list_groups"
-      | "diehao_send_group"
+    "senluo_list_accounts"
+      | "senluo_ask_account"
+      | "senluo_start_task"
+      | "senluo_get_task"
+      | "senluo_list_groups"
+      | "senluo_send_group"
   )
 }
 
 pub fn brain_orchestration_tool_schemas() -> Vec<Value> {
-  diehao_tools_to_mcp_list()
+  senluo_tools_to_mcp_list()
     .into_iter()
     .filter_map(|item| {
       let name = item.get("name")?.as_str()?;
@@ -1902,21 +1902,21 @@ pub fn summarize_brain_orchestration_tool(name: &str, args: &Value) -> String {
       .unwrap_or("自动优选账号")
   };
   match name {
-    "diehao_list_accounts" => "查看可用 AI 账号列表".to_string(),
-    "diehao_ask_account" => {
+    "senluo_list_accounts" => "查看可用 AI 账号列表".to_string(),
+    "senluo_ask_account" => {
       let p = args.get("prompt").and_then(|v| v.as_str()).unwrap_or("");
       format!("调用「{}」：{}", target_hint(), clip(p, 40))
     }
-    "diehao_start_task" => {
+    "senluo_start_task" => {
       let p = args.get("prompt").and_then(|v| v.as_str()).unwrap_or("");
       format!("异步派发给「{}」：{}", target_hint(), clip(p, 40))
     }
-    "diehao_get_task" => {
+    "senluo_get_task" => {
       let tid = args.get("task_id").and_then(|v| v.as_str()).unwrap_or("");
       format!("查询任务进度：{}", clip(tid, 24))
     }
-    "diehao_list_groups" => "查看群聊列表".to_string(),
-    "diehao_send_group" => {
+    "senluo_list_groups" => "查看群聊列表".to_string(),
+    "senluo_send_group" => {
       let g = args
         .get("group_name")
         .and_then(|v| v.as_str())
@@ -1940,7 +1940,7 @@ pub async fn execute_brain_orchestration_tool(
   if !is_brain_orchestration_tool(tool_name) {
     return Err(format!("不允许的内置大脑调度工具: {tool_name}"));
   }
-  let val = execute_diehao_mcp_tool_with_exclude(
+  let val = execute_senluo_mcp_tool_with_exclude(
     app,
     mgr,
     shared_brain_task_map(),
@@ -2330,7 +2330,7 @@ async fn handle_local_mcp_http(
     let _ = write_http_response(
       &mut stream,
       "200 OK",
-      &json!({ "ok": true, "server": "diehao-desktop", "protocol": "mcp-jsonrpc-2.0" }).to_string(),
+      &json!({ "ok": true, "server": "senluo-desktop", "protocol": "mcp-jsonrpc-2.0" }).to_string(),
     )
     .await;
     return Ok(());
@@ -2364,11 +2364,11 @@ async fn handle_local_mcp_http(
       "result": {
         "protocolVersion": "2024-11-05",
         "capabilities": { "tools": {} },
-        "serverInfo": { "name": "diehao-desktop", "version": env!("CARGO_PKG_VERSION") }
+        "serverInfo": { "name": "senluo-desktop", "version": env!("CARGO_PKG_VERSION") }
       }
     }),
     "tools/list" => {
-      let mut all_tools = diehao_tools_to_mcp_list();
+      let mut all_tools = senluo_tools_to_mcp_list();
       all_tools.extend(desktop_tools_to_mcp_list());
       json!({
         "jsonrpc": "2.0",
@@ -2379,8 +2379,8 @@ async fn handle_local_mcp_http(
     "tools/call" => {
       let tool_name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
       let tool_args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-      if tool_name.starts_with("diehao_") {
-        match execute_diehao_mcp_tool(&app, &mgr, &tasks, tool_name, &tool_args).await {
+      if tool_name.starts_with("senluo_") {
+        match execute_senluo_mcp_tool(&app, &mgr, &tasks, tool_name, &tool_args).await {
           Ok(val) => json!({
             "jsonrpc": "2.0",
             "id": id,
@@ -2405,13 +2405,13 @@ async fn handle_local_mcp_http(
             "jsonrpc": "2.0",
             "id": id,
             "result": {
-              "content": [{ "type": "text", "text": "叠号中尚未开启「允许 AI 助手控制当前电脑」开关。" }],
+              "content": [{ "type": "text", "text": "森罗星群中尚未开启「允许 AI 助手控制当前电脑」开关。" }],
               "isError": true
             }
           })
         } else if let Some(policy_err) = match (classify_tool_risk(tool_name, &tool_args), cu_settings.approval_mode) {
           (DesktopToolRisk::ReadOnly, _) => None,
-          (_, ComputerUseApprovalMode::AlwaysAsk) => Some("本地 MCP 通道处于「每次询问」安全模式，仅允许只读工具，请在叠号设置中调整权限策略后再调用。"),
+          (_, ComputerUseApprovalMode::AlwaysAsk) => Some("本地 MCP 通道处于「每次询问」安全模式，仅允许只读工具，请在森罗星群设置中调整权限策略后再调用。"),
           (DesktopToolRisk::HighRisk, ComputerUseApprovalMode::AutoGuiAskShell) => Some("本地 MCP 通道当前仅允许只读与常规桌面操作，高危操作（Shell/写文件）需要开启「完全自动」模式。"),
           _ => None,
         } {
@@ -2519,22 +2519,22 @@ mod tests {
   }
 
   #[test]
-  fn diehao_mcp_tools_list_and_account_sanitization() {
-    let tools = diehao_tools_to_mcp_list();
+  fn senluo_mcp_tools_list_and_account_sanitization() {
+    let tools = senluo_tools_to_mcp_list();
     assert_eq!(tools.len(), 12);
     for expected in [
-      "diehao_list_accounts",
-      "diehao_ask_account",
-      "diehao_start_task",
-      "diehao_get_task",
-      "diehao_list_groups",
-      "diehao_send_group",
-      "diehao_list_notes",
-      "diehao_upsert_note",
-      "diehao_studio_list_projects",
-      "diehao_studio_create_workflow",
-      "diehao_studio_run_workflow",
-      "diehao_studio_get_status",
+      "senluo_list_accounts",
+      "senluo_ask_account",
+      "senluo_start_task",
+      "senluo_get_task",
+      "senluo_list_groups",
+      "senluo_send_group",
+      "senluo_list_notes",
+      "senluo_upsert_note",
+      "senluo_studio_list_projects",
+      "senluo_studio_create_workflow",
+      "senluo_studio_run_workflow",
+      "senluo_studio_get_status",
     ] {
       assert!(tools.iter().any(|t| t["name"] == expected), "missing {expected}");
     }
@@ -2649,12 +2649,12 @@ done
       .collect();
     assert_eq!(names.len(), 6);
     for expected in [
-      "diehao_list_accounts",
-      "diehao_ask_account",
-      "diehao_start_task",
-      "diehao_get_task",
-      "diehao_list_groups",
-      "diehao_send_group",
+      "senluo_list_accounts",
+      "senluo_ask_account",
+      "senluo_start_task",
+      "senluo_get_task",
+      "senluo_list_groups",
+      "senluo_send_group",
     ] {
       assert!(names.contains(&expected), "missing {expected}");
     }
@@ -2669,30 +2669,30 @@ done
     let sample = r#"我先查一下账号再派发任务：
 
 ```brain_dispatch
-{"tool":"diehao_list_accounts","args":{"only_online":true}}
+{"tool":"senluo_list_accounts","args":{"only_online":true}}
 ```
 
 ```brain_dispatch
 [
-  {"tool":"diehao_upsert_note","args":{"title":"forbidden","content":"x"}},
-  {"tool":"diehao_ask_account","args":{"alias":"Muse1","prompt":"hello"}},
-  {"tool":"diehao_list_groups"},
-  {"tool":"diehao_send_group","args":{"group_name":"dev","content":"go"}},
-  {"tool":"diehao_get_task","args":{"task_id":"mcp_1"}}
+  {"tool":"senluo_upsert_note","args":{"title":"forbidden","content":"x"}},
+  {"tool":"senluo_ask_account","args":{"alias":"Muse1","prompt":"hello"}},
+  {"tool":"senluo_list_groups"},
+  {"tool":"senluo_send_group","args":{"group_name":"dev","content":"go"}},
+  {"tool":"senluo_get_task","args":{"task_id":"mcp_1"}}
 ]
 ```
 
 稍等片刻。"#;
     let parsed = parse_brain_dispatch_blocks(sample);
     assert_eq!(parsed.len(), 4);
-    assert_eq!(parsed[0].0, "diehao_list_accounts");
-    assert_eq!(parsed[1].0, "diehao_ask_account");
-    assert_eq!(parsed[2].0, "diehao_list_groups");
-    assert_eq!(parsed[3].0, "diehao_send_group");
+    assert_eq!(parsed[0].0, "senluo_list_accounts");
+    assert_eq!(parsed[1].0, "senluo_ask_account");
+    assert_eq!(parsed[2].0, "senluo_list_groups");
+    assert_eq!(parsed[3].0, "senluo_send_group");
 
     let stripped = strip_brain_dispatch_blocks_for_display(sample);
     assert!(!stripped.contains("brain_dispatch"));
-    assert!(!stripped.contains("diehao_list_accounts"));
+    assert!(!stripped.contains("senluo_list_accounts"));
     assert!(stripped.contains("我先查一下账号再派发任务："));
     assert!(stripped.contains("稍等片刻。"));
   }

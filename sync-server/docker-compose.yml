@@ -1,8 +1,8 @@
 services:
-  diehao-sync:
-    image: ghcr.io/ldjx7/diehao-sync-server:latest
+  senluo-constellation-sync:
+    build: .
     # build: .
-    container_name: diehao-sync-server
+    container_name: senluo-constellation-sync-server
     restart: unless-stopped
     ports:
       - "8787:8787"

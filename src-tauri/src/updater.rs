@@ -6,13 +6,9 @@ use tauri::AppHandle;
 use tauri::Emitter;
 use url::Url;
 
-const LATEST_MANIFEST_URL: &str =
-  "https://github.com/babyfengfjx/multi-agent-account-manager/releases/latest/download/latest.json";
-const GITHUB_LATEST_API_URL: &str =
-  "https://api.github.com/repos/babyfengfjx/multi-agent-account-manager/releases/latest";
 const RELEASES_PAGE_URL: &str =
-  "https://github.com/babyfengfjx/multi-agent-account-manager/releases";
-const RAW_SERVER_URL: &str = match option_env!("DIEHAO_SERVER_URL") {
+  "https://github.com/babyfengfjx/senluo-constellation/releases";
+const RAW_SERVER_URL: &str = match option_env!("SENLUO_SERVER_URL") {
   Some(v) => v,
   None => "",
 };
@@ -410,7 +406,7 @@ async fn fetch_server_min_version_policy(
   let raw_payload = val.get("rawPayload").and_then(|v| v.as_str()).unwrap_or("");
   let version = val.get("version").and_then(|v| v.as_i64()).unwrap_or(0);
   let signature = val.get("signature").and_then(|v| v.as_str()).unwrap_or("");
-  const PRO_PK: &str = match option_env!("DIEHAO_PRO_PUBLIC_KEY_B64") {
+  const PRO_PK: &str = match option_env!("SENLUO_PRO_PUBLIC_KEY_B64") {
     Some(v) => v,
     None => "",
   };
@@ -556,9 +552,9 @@ fn manifest_to_update_result(
 
 pub async fn check_for_updates(app: &AppHandle) -> Result<UpdateCheckResult, String> {
   let current_version = app.package_info().version.to_string();
-  let platform_key = crate::platform::current_platform_name();
-  let user_agent = format!("multi-agent-account-manager/{current_version}");
+  let user_agent = format!("senluo-constellation/{current_version}");
 
+  // 仅向自建服务检查更新；上游 GitHub Release / API 检查已移除。
   if let Some(srv_url) = server_releases_url() {
     if let Ok((200..=299, body)) =
       fetch_text_with_status(app, &srv_url, &user_agent, Some("application/json")).await
@@ -566,6 +562,7 @@ pub async fn check_for_updates(app: &AppHandle) -> Result<UpdateCheckResult, Str
       if let Ok(val) = serde_json::from_str::<serde_json::Value>(&body) {
         let manifest_val = val.get("manifest").cloned().unwrap_or(val);
         if let Ok(manifest) = serde_json::from_value::<LatestManifest>(manifest_val) {
+          let platform_key = crate::platform::current_platform_name();
           if let Some(res) = manifest_to_update_result(app, &current_version, platform_key, manifest)
           {
             return Ok(enrich_update_result(app, &user_agent, res).await);
@@ -575,81 +572,17 @@ pub async fn check_for_updates(app: &AppHandle) -> Result<UpdateCheckResult, Str
     }
   }
 
-  if let Ok((200..=299, body)) =
-    fetch_text_with_status(app, LATEST_MANIFEST_URL, &user_agent, Some("application/json")).await
-  {
-    if let Ok(manifest) = serde_json::from_value::<LatestManifest>(
-      serde_json::from_str::<serde_json::Value>(&body).unwrap_or(serde_json::Value::Null),
-    ) {
-      if let Some(res) = manifest_to_update_result(app, &current_version, platform_key, manifest) {
-        return Ok(enrich_update_result(app, &user_agent, res).await);
-      }
-    }
-  }
-
-  let (status, body) = fetch_text_with_status(
-    app,
-    GITHUB_LATEST_API_URL,
-    &user_agent,
-    Some("application/vnd.github+json"),
-  )
-  .await?;
-
-  if status == 404 {
-    let res = UpdateCheckResult {
-      current_version: current_version.clone(),
-      latest_version: current_version,
-      has_update: false,
-      release_notes: "当前仓库尚未发布任何 GitHub Release 版本。".to_string(),
-      pub_date: None,
-      download_url: None,
-      sha256: None,
-      filename: None,
-      size: None,
-      release_page_url: RELEASES_PAGE_URL.to_string(),
-      min_supported_version: None,
-      min_version_enforce_at_ms: None,
-      min_version_notice: None,
-      force_update_required: false,
-      grace_update_required: false,
-      hot_update_available: false,
-      hot_update_version: None,
-      hot_update_notes: None,
-      hot_update_changed_files: 0,
-      hot_update_total_files: 0,
-      hot_update_changed_bytes: 0,
-      active_hot_version: None,
-    };
-    return Ok(enrich_update_result(app, &user_agent, res).await);
-  }
-
-  if !(200..=299).contains(&status) {
-    return Err(format!("检查更新失败（GitHub API HTTP {status}）"));
-  }
-
-  let release: GithubRelease =
-    serde_json::from_str(&body).map_err(|e| format!("解析更新信息失败: {e}"))?;
-  let latest_version = clean_version(&release.tag_name).to_string();
-  let has_update = is_newer_version(&current_version, &latest_version);
-  let asset = select_github_asset(&release.assets, platform_key);
-
-  let res = UpdateCheckResult {
+  Ok(UpdateCheckResult {
     current_version: current_version.clone(),
-    latest_version: if latest_version.is_empty() {
-      current_version
-    } else {
-      latest_version
-    },
-    has_update,
-    release_notes: release.body.unwrap_or_default(),
-    pub_date: release.published_at,
-    download_url: asset.map(|a| a.browser_download_url.clone()),
-    sha256: asset.and_then(|a| extract_sha256_digest(a.digest.as_deref())),
-    filename: asset.map(|a| a.name.clone()),
-    size: asset.map(|a| a.size),
-    release_page_url: release
-      .html_url
-      .unwrap_or_else(|| RELEASES_PAGE_URL.to_string()),
+    latest_version: current_version,
+    has_update: false,
+    release_notes: String::new(),
+    pub_date: None,
+    download_url: None,
+    sha256: None,
+    filename: None,
+    size: None,
+    release_page_url: RELEASES_PAGE_URL.to_string(),
     min_supported_version: None,
     min_version_enforce_at_ms: None,
     min_version_notice: None,
@@ -662,8 +595,7 @@ pub async fn check_for_updates(app: &AppHandle) -> Result<UpdateCheckResult, Str
     hot_update_total_files: 0,
     hot_update_changed_bytes: 0,
     active_hot_version: None,
-  };
-  Ok(enrich_update_result(app, &user_agent, res).await)
+  })
 }
 
 #[cfg(desktop)]
@@ -1086,7 +1018,7 @@ pub async fn download_and_install_update(
   let validated_url = validate_download_url(&req.download_url)?;
   let _guard = UpdateLockGuard::try_acquire()?;
   let current_version = app.package_info().version.to_string();
-  let user_agent = format!("multi-agent-account-manager/{current_version}");
+  let user_agent = format!("senluo-constellation/{current_version}");
   let fallback_name = default_filename_for_platform(&req.version, validated_url.as_str());
   let filename = sanitize_filename(req.filename.as_deref(), &fallback_name);
 
@@ -1188,11 +1120,6 @@ pub async fn open_external_url(app: &AppHandle, raw_url: &str) -> Result<(), Str
   }
 }
 
-const COMMUNITY_QR_JSON_URL: &str =
-  "https://raw.githubusercontent.com/ldjx7/multi-agent-account-manager/main/community.json";
-const COMMUNITY_DISCUSSIONS_URL: &str =
-  "https://github.com/ldjx7/multi-agent-account-manager/discussions";
-const COMMUNITY_TELEGRAM_URL: &str = "https://t.me/+MvesIGdQFGxiODk9";
 const MAX_QR_IMAGE_BYTES: usize = 2 * 1024 * 1024;
 static COMMUNITY_QR_CACHE: tokio::sync::OnceCell<
   tokio::sync::Mutex<Option<(std::time::Instant, CommunityQrInfo)>>,
@@ -1235,19 +1162,19 @@ struct RemoteCommunityConfig {
 
 fn fallback_community_qr() -> CommunityQrInfo {
   CommunityQrInfo {
-    title: "加入「叠号」AI交流群".to_string(),
-    subtitle: "问题反馈 · 许愿新 AI 平台适配 · 交流多账号玩法".to_string(),
+    title: "森罗星群".to_string(),
+    subtitle: String::new(),
     qr_data_url: None,
     wechat_qr_data_url: None,
     qr2_data_url: None,
     wechat_qr2_data_url: None,
-    wechat_id: "550964438".to_string(),
-    qq_group2: "1138663613".to_string(),
-    telegram_url: COMMUNITY_TELEGRAM_URL.to_string(),
-    group_tip: "1/2群已满：QQ 可加 3群 1138663613，微信可扫码加入 4群 / 添加作者 QQ 550964438 或个人微信。".to_string(),
-    github_url: COMMUNITY_DISCUSSIONS_URL.to_string(),
+    wechat_id: String::new(),
+    qq_group2: String::new(),
+    telegram_url: String::new(),
+    group_tip: String::new(),
+    github_url: "https://github.com/babyfengfjx/senluo-constellation".to_string(),
     updated_at: None,
-    source: "fallback".to_string(),
+    source: "local".to_string(),
   }
 }
 
@@ -1308,100 +1235,13 @@ async fn fetch_qr_image_data_url(
 }
 
 async fn load_remote_community_qr() -> Result<CommunityQrInfo, String> {
-  let config_url = std::env::var("MAAM_COMMUNITY_QR_URL")
-    .ok()
-    .map(|v| v.trim().to_string())
-    .filter(|v| !v.is_empty())
-    .unwrap_or_else(|| COMMUNITY_QR_JSON_URL.to_string());
-  let parsed = Url::parse(&config_url).map_err(|_| "无效的交流群配置地址".to_string())?;
-  if parsed.scheme() != "https" {
-    return Err("仅支持 HTTPS 远程配置".to_string());
-  }
-
-  let client = build_http_client(&format!("multi-agent-account-manager/{}", env!("CARGO_PKG_VERSION")), 5)?;
-  let resp = client
-    .get(parsed)
-    .send()
-    .await
-    .map_err(|e| format!("拉取交流群配置失败: {e}"))?;
-  if !resp.status().is_success() {
-    return Err(format!("拉取交流群配置返回 {}", resp.status()));
-  }
-  let cfg = resp
-    .json::<RemoteCommunityConfig>()
-    .await
-    .map_err(|e| format!("解析交流群配置失败: {e}"))?;
-
-  let mut info = fallback_community_qr();
-  if let Some(v) = cfg.title.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
-    info.title = v;
-  }
-  if let Some(v) = cfg.subtitle.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
-    info.subtitle = v;
-  }
-  if let Some(v) = cfg.wechat_id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
-    info.wechat_id = v;
-  }
-  if let Some(v) = cfg.qq_group2.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
-    info.qq_group2 = v;
-  }
-  if let Some(v) = cfg
-    .telegram_url
-    .map(|s| s.trim().to_string())
-    .filter(|s| Url::parse(s).is_ok_and(|u| u.scheme() == "https"))
-  {
-    info.telegram_url = v;
-  }
-  if let Some(v) = cfg.group_tip.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
-    info.group_tip = v;
-  }
-  if let Some(v) = cfg
-    .github_url
-    .map(|s| s.trim().to_string())
-    .filter(|s| Url::parse(s).is_ok_and(|u| u.scheme() == "https"))
-  {
-    info.github_url = v;
-  }
-  info.updated_at = cfg.updated_at.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-
-  let (qr_data_url, wechat_qr_data_url, qr2_data_url, wechat_qr2_data_url) = tokio::join!(
-    fetch_qr_image_data_url(&client, cfg.qr_url),
-    fetch_qr_image_data_url(&client, cfg.wechat_qr_url),
-    fetch_qr_image_data_url(&client, cfg.qr_url2),
-    fetch_qr_image_data_url(&client, cfg.wechat_qr_url2)
-  );
-  info.qr_data_url = qr_data_url;
-  info.wechat_qr_data_url = wechat_qr_data_url;
-  info.qr2_data_url = qr2_data_url;
-  info.wechat_qr2_data_url = wechat_qr2_data_url;
-  info.source = "remote".to_string();
-  Ok(info)
+  Err("交流群远端配置已移除".to_string())
 }
 
-pub async fn fetch_community_qr(force: bool) -> Result<CommunityQrInfo, String> {
-  let cache_lock = COMMUNITY_QR_CACHE
-    .get_or_init(|| async { tokio::sync::Mutex::new(None) })
-    .await;
-  if !force {
-    let guard = cache_lock.lock().await;
-    if let Some((fetched_at, ref cached)) = *guard {
-      if fetched_at.elapsed() < std::time::Duration::from_secs(600) {
-        return Ok(cached.clone());
-      }
-    }
-  }
-
-  let info = match load_remote_community_qr().await {
-    Ok(remote) => remote,
-    Err(_) => fallback_community_qr(),
-  };
-  let mut guard = cache_lock.lock().await;
-  *guard = Some((std::time::Instant::now(), info.clone()));
-  Ok(info)
+pub async fn fetch_community_qr(_force: bool) -> Result<CommunityQrInfo, String> {
+  Ok(fallback_community_qr())
 }
 
-const SPECIAL_THANKS_JSON_URL: &str =
-  "https://raw.githubusercontent.com/ldjx7/multi-agent-account-manager/main/thanks.json";
 const MAX_THANKS_AVATAR_BYTES: usize = 512 * 1024;
 static SPECIAL_THANKS_CACHE: tokio::sync::OnceCell<
   tokio::sync::Mutex<Option<(std::time::Instant, SpecialThanksInfo)>>,
@@ -1581,7 +1421,7 @@ fn build_thanks_base(cfg: &RemoteThanksConfig, source: &str) -> SpecialThanksInf
       .as_deref()
       .map(str::trim)
       .filter(|s| !s.is_empty())
-      .unwrap_or("感谢每一位赞赏与支持「叠号」的朋友")
+      .unwrap_or("感谢每一位赞赏与支持「森罗星群」的朋友")
       .to_string(),
     footer_tip: cfg
       .footer_tip
@@ -1605,29 +1445,8 @@ fn build_thanks_base(cfg: &RemoteThanksConfig, source: &str) -> SpecialThanksInf
 }
 
 fn fallback_special_thanks() -> SpecialThanksInfo {
-  let cfg = serde_json::from_str::<RemoteThanksConfig>(include_str!("../../thanks.json"))
-    .unwrap_or_default();
-  let mut info = build_thanks_base(&cfg, "fallback");
-  let map_plain = |entries: Vec<RemoteThanksEntry>| {
-    entries
-      .into_iter()
-      .filter(|e| !e.name.trim().is_empty())
-      .take(120)
-      .map(|e| SpecialThanksItem {
-        name: e.name.trim().chars().take(40).collect(),
-        avatar_data_url: None,
-        note: e
-          .note
-          .map(|s| s.trim().chars().take(80).collect::<String>())
-          .filter(|s| !s.is_empty()),
-      })
-      .collect()
-  };
-  info.qq = map_plain(cfg.qq);
-  info.wechat = map_plain(cfg.wechat);
-  info.alipay = map_plain(cfg.alipay);
-  info.binance = map_plain(cfg.binance);
-  info
+  let cfg = RemoteThanksConfig::default();
+  build_thanks_base(&cfg, "local")
 }
 
 fn parse_remote_thanks_config(val: serde_json::Value) -> Result<RemoteThanksConfig, String> {
@@ -1640,78 +1459,7 @@ fn parse_remote_thanks_config(val: serde_json::Value) -> Result<RemoteThanksConf
 }
 
 async fn load_remote_special_thanks() -> Result<SpecialThanksInfo, String> {
-  let override_url = std::env::var("MAAM_SPECIAL_THANKS_URL")
-    .ok()
-    .map(|v| v.trim().to_string())
-    .filter(|v| !v.is_empty());
-
-  let mut candidates: Vec<(String, &'static str)> = Vec::new();
-  if let Some(url) = override_url {
-    candidates.push((url, "remote"));
-  } else {
-    if let Some(url) = server_thanks_url() {
-      candidates.push((url, "server"));
-    }
-    candidates.push((SPECIAL_THANKS_JSON_URL.to_string(), "remote"));
-  }
-
-  let client = build_http_client(
-    &format!("multi-agent-account-manager/{}", env!("CARGO_PKG_VERSION")),
-    6,
-  )?;
-
-  let mut last_err = "未能获取特别感谢名单".to_string();
-  for (config_url, source_tag) in candidates {
-    let Ok(parsed) = Url::parse(&config_url) else {
-      last_err = "无效的特别感谢配置地址".to_string();
-      continue;
-    };
-    if parsed.scheme() != "https" && !is_allowed_http_loopback(&parsed) {
-      last_err = "仅支持 HTTPS 远程配置".to_string();
-      continue;
-    }
-
-    let resp = match client.get(parsed).send().await {
-      Ok(r) => r,
-      Err(e) => {
-        last_err = format!("拉取特别感谢名单失败: {e}");
-        continue;
-      }
-    };
-    if !resp.status().is_success() {
-      last_err = format!("拉取特别感谢名单返回 {}", resp.status());
-      continue;
-    }
-    let val = match resp.json::<serde_json::Value>().await {
-      Ok(v) => v,
-      Err(e) => {
-        last_err = format!("解析特别感谢名单失败: {e}");
-        continue;
-      }
-    };
-    let cfg = match parse_remote_thanks_config(val) {
-      Ok(c) => c,
-      Err(e) => {
-        last_err = e;
-        continue;
-      }
-    };
-
-    let mut info = build_thanks_base(&cfg, source_tag);
-    let (qq, wechat, alipay, binance) = tokio::join!(
-      resolve_thanks_entries(&client, cfg.qq, true),
-      resolve_thanks_entries(&client, cfg.wechat, false),
-      resolve_thanks_entries(&client, cfg.alipay, false),
-      resolve_thanks_entries(&client, cfg.binance, false)
-    );
-    info.qq = qq;
-    info.wechat = wechat;
-    info.alipay = alipay;
-    info.binance = binance;
-    return Ok(info);
-  }
-
-  Err(last_err)
+  Err("赞赏名单远端配置已移除".to_string())
 }
 
 fn special_thanks_has_entries(info: &SpecialThanksInfo) -> bool {

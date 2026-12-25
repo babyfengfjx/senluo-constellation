@@ -1,8 +1,8 @@
 {
-  "name": "multi-agent-account-manager",
+  "name": "senluo-constellation",
   "private": true,
   "version": "0.9.15",
-  "homepage": "https://diehao.ldjx7.qzz.io",
+  "homepage": "https://github.com/babyfengfjx/senluo-constellation",
   "type": "module",
   "scripts": {
     "dev": "vite",

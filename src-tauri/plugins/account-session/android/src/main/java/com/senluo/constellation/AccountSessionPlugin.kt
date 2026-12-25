@@ -1,4 +1,4 @@
-package com.ldjx.accountmanager
+package com.senluo.constellation
 
 import android.app.Activity
 import android.content.ClipData
@@ -1425,7 +1425,7 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
                     source.inputStream().use { input -> input.copyTo(out) }
                 }
                 val location = when {
-                    saved.inGallery -> "${saved.gallerySubdir ?: "Pictures/Diehao"}/${saved.filename}"
+                    saved.inGallery -> "${saved.gallerySubdir ?: "Pictures/Senluo"}/${saved.filename}"
                     saved.publicDownloads -> "Download/${saved.filename}"
                     else -> saved.directory?.resolve(saved.filename)?.absolutePath ?: saved.filename
                 }
@@ -1446,7 +1446,7 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
         }
         val deviceId = if (rawId.isNotEmpty() && !rawId.equals("9774d56d682e549c", ignoreCase = true)) {
             val digest = MessageDigest.getInstance("SHA-256")
-                .digest("diehao-dev-v1:android:$rawId".toByteArray(Charsets.UTF_8))
+                .digest("senluo-dev-v1:android:$rawId".toByteArray(Charsets.UTF_8))
                 .joinToString("") { "%02x".format(it) }
             "dev_and_${digest.take(24)}"
         } else {

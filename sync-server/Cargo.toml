@@ -1,9 +1,9 @@
 [package]
-name = "diehao-sync-server"
+name = "senluo-constellation-sync"
 version = "0.6.1"
 edition = "2021"
 rust-version = "1.89"
-description = "Self-hosted zero-knowledge sync server for Diehao (Multi-Agent Account Manager)"
+description = "Self-hosted zero-knowledge sync server for Senluo Constellation (森罗星群)"
 
 [dependencies]
 axum = { version = "0.7", features = ["ws"] }

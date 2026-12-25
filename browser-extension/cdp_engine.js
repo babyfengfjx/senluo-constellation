@@ -1,5 +1,5 @@
 (() => {
-  if (self.DiehaoCdpEngine) return;
+  if (self.SenluoCdpEngine) return;
 
   const INTERACTIVE_ROLES = new Set([
     "button",
@@ -431,10 +431,10 @@
     await sendCmd(tabId, "Runtime.evaluate", {
       returnByValue: true,
       expression: `(() => {
-        const old = document.getElementById("__diehao_action_highlight");
+        const old = document.getElementById("__senluo_action_highlight");
         if (old) old.remove();
         const box = document.createElement("div");
-        box.id = "__diehao_action_highlight";
+        box.id = "__senluo_action_highlight";
         Object.assign(box.style, {
           position: "fixed",
           left: "${Math.max(0, x - 3)}px",
@@ -845,7 +845,7 @@
     return { ok: false, error: `CDP 不支持的动作类型: ${kind}` };
   }
 
-  self.DiehaoCdpEngine = {
+  self.SenluoCdpEngine = {
     attach,
     detach,
     detachAll,

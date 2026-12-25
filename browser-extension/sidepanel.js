@@ -1,6 +1,6 @@
 const I18N = {
   zh: {
-    brand: "叠号伴侣",
+    brand: "森罗星群伴侣",
     connected: "已连接",
     connecting: "连接中",
     authenticating: "鉴权中",
@@ -8,16 +8,16 @@ const I18N = {
     auth_failed: "密钥错误",
     port: "本地端口",
     token: "配对密钥",
-    tokenPlaceholder: "从叠号设置复制密钥",
+    tokenPlaceholder: "从森罗星群设置复制密钥",
     saveReconnect: "保存并重连",
-    cfgHint: "在叠号桌面端「设置 → Chrome 浏览器伴侣」开启服务并复制配对密钥。",
-    noAccounts: "暂无可用已登录账号，请在叠号登录或配置 API/CLI",
-    connectFirst: "请先在右上角⚙配置并连接叠号桌面端...",
+    cfgHint: "在森罗星群桌面端「设置 → Chrome 浏览器伴侣」开启服务并复制配对密钥。",
+    noAccounts: "暂无可用已登录账号，请在森罗星群登录或配置 API/CLI",
+    connectFirst: "请先在右上角⚙配置并连接森罗星群桌面端...",
     modeChat: "页面问答",
     modeAgent: "自动操控",
     includePage: "带网页",
     includeShot: "带截图",
-    emptyTitle: "使用叠号里的任意 AI 操控当前浏览器",
+    emptyTitle: "使用森罗星群里的任意 AI 操控当前浏览器",
     emptyDesc: "支持 Muse、Hark、Cue、ChatGPT Dot、小豆及自定义 API/CLI，保留各账号独立登录态与代理。",
     inputPlaceholderChat: "针对当前网页提问（Enter 发送，Shift+Enter 换行）",
     inputPlaceholderAgent: "输入要自动完成的网页任务，例如：提取本页价格并填入表格（Enter 启动）",
@@ -75,7 +75,7 @@ const I18N = {
     updateRetryBtn: "重试",
   },
   en: {
-    brand: "Diehao Companion",
+    brand: "Senluo Companion",
     connected: "Connected",
     connecting: "Connecting",
     authenticating: "Auth...",
@@ -83,16 +83,16 @@ const I18N = {
     auth_failed: "Bad Token",
     port: "Local Port",
     token: "Pair Token",
-    tokenPlaceholder: "Paste token from Diehao settings",
+    tokenPlaceholder: "Paste token from Senluo settings",
     saveReconnect: "Save & Reconnect",
-    cfgHint: "Enable Chrome Companion in Diehao Desktop Settings and copy the pair token.",
-    noAccounts: "No signed-in accounts available in Diehao",
-    connectFirst: "Configure and connect to Diehao Desktop first...",
+    cfgHint: "Enable Chrome Companion in Senluo Desktop Settings and copy the pair token.",
+    noAccounts: "No signed-in accounts available in Senluo",
+    connectFirst: "Configure and connect to Senluo Desktop first...",
     modeChat: "Page Chat",
     modeAgent: "Auto Agent",
     includePage: "Page Text",
     includeShot: "Screenshot",
-    emptyTitle: "Control Chrome with Any Account in Diehao",
+    emptyTitle: "Control Chrome with Any Account in Senluo",
     emptyDesc: "Supports Muse, Hark, Cue, ChatGPT Dot, Xiaodou and Custom API/CLI with isolated sessions and proxies.",
     inputPlaceholderChat: "Ask about this page (Enter to send, Shift+Enter for newline)",
     inputPlaceholderAgent: "Describe the browser task to automate (Enter to start)",
@@ -151,7 +151,7 @@ const I18N = {
   },
 };
 
-const RELOAD_SNAPSHOT_KEY = "diehao_reload_snapshot";
+const RELOAD_SNAPSHOT_KEY = "senluo_reload_snapshot";
 
 let lang = (navigator.language || "").toLowerCase().startsWith("zh") ? "zh" : "en";
 let mode = "chat";
@@ -373,7 +373,7 @@ function renderAccounts() {
   } else if (list[0]) {
     selectedKey = `${list[0].providerId}::${list[0].uuid}`;
     select.value = selectedKey;
-    void chrome.storage.local.set({ diehao_selected_account: selectedKey });
+    void chrome.storage.local.set({ senluo_selected_account: selectedKey });
   }
 }
 
@@ -692,7 +692,7 @@ function updateActiveAssistantMessage(task) {
 
 function setMode(nextMode) {
   mode = nextMode === "agent" ? "agent" : "chat";
-  void chrome.storage.local.set({ diehao_panel_mode: mode });
+  void chrome.storage.local.set({ senluo_panel_mode: mode });
   $("#mode-chat-btn").classList.toggle("active", mode === "chat");
   $("#mode-agent-btn").classList.toggle("active", mode === "agent");
   $("#wrap-include-page").classList.toggle("hidden", mode === "agent");
@@ -794,7 +794,7 @@ $("#settings-toggle-btn").addEventListener("click", () => {
 
 $("#lang-btn").addEventListener("click", () => {
   lang = lang === "zh" ? "en" : "zh";
-  void chrome.storage.local.set({ diehao_panel_lang: lang });
+  void chrome.storage.local.set({ senluo_panel_lang: lang });
   applyLanguage();
 });
 
@@ -814,7 +814,7 @@ $("#cfg-save-btn").addEventListener("click", async () => {
 
 $("#account-select").addEventListener("change", (ev) => {
   selectedKey = ev.target.value || "";
-  void chrome.storage.local.set({ diehao_selected_account: selectedKey });
+  void chrome.storage.local.set({ senluo_selected_account: selectedKey });
 });
 
 $("#mode-chat-btn").addEventListener("click", () => setMode("chat"));
@@ -914,19 +914,19 @@ $("#prompt-input").addEventListener("keydown", (ev) => {
 
 async function bootstrap() {
   const saved = await chrome.storage.local.get([
-    "diehao_panel_lang",
-    "diehao_selected_account",
-    "diehao_panel_mode",
+    "senluo_panel_lang",
+    "senluo_selected_account",
+    "senluo_panel_mode",
     RELOAD_SNAPSHOT_KEY,
   ]);
-  if (saved?.diehao_panel_lang === "zh" || saved?.diehao_panel_lang === "en") {
-    lang = saved.diehao_panel_lang;
+  if (saved?.senluo_panel_lang === "zh" || saved?.senluo_panel_lang === "en") {
+    lang = saved.senluo_panel_lang;
   }
-  if (typeof saved?.diehao_selected_account === "string") {
-    selectedKey = saved.diehao_selected_account;
+  if (typeof saved?.senluo_selected_account === "string") {
+    selectedKey = saved.senluo_selected_account;
   }
-  if (saved?.diehao_panel_mode === "agent" || saved?.diehao_panel_mode === "chat") {
-    setMode(saved.diehao_panel_mode);
+  if (saved?.senluo_panel_mode === "agent" || saved?.senluo_panel_mode === "chat") {
+    setMode(saved.senluo_panel_mode);
   }
   const snap = saved?.[RELOAD_SNAPSHOT_KEY];
   if (snap && typeof snap === "object" && Date.now() - Number(snap.ts || 0) <= 5 * 60 * 1000) {

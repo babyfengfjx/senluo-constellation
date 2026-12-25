@@ -1,4 +1,4 @@
-use diehao_sync_server::{build_router, AppState, RegisterMode, ServerConfig};
+use senluo_constellation_sync::{build_router, AppState, RegisterMode, ServerConfig};
 use futures_util::StreamExt;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -9,7 +9,7 @@ use tokio_tungstenite::tungstenite::http::HeaderValue;
 use uuid::Uuid;
 
 fn temp_data_dir(tag: &str) -> PathBuf {
-  std::env::temp_dir().join(format!("diehao-sync-test-{tag}-{}", Uuid::new_v4().simple()))
+  std::env::temp_dir().join(format!("senluo-sync-test-{tag}-{}", Uuid::new_v4().simple()))
 }
 
 async fn spawn_test_server(mode: RegisterMode, invite: Option<&str>) -> (String, PathBuf) {
@@ -229,7 +229,7 @@ async fn login_dedups_same_device_id_and_stale_offline_same_platform() {
       "username": "alice",
       "password": "secret123",
       "deviceId": "dev-mac-fixed-1",
-      "deviceName": "Diehao macOS",
+      "deviceName": "Senluo macOS",
       "platform": "macos"
     }))
     .send()
@@ -247,7 +247,7 @@ async fn login_dedups_same_device_id_and_stale_offline_same_platform() {
       "username": "alice",
       "password": "secret123",
       "deviceId": "dev-mac-fixed-1",
-      "deviceName": "Diehao macOS",
+      "deviceName": "Senluo macOS",
       "platform": "macos"
     }))
     .send()
@@ -265,7 +265,7 @@ async fn login_dedups_same_device_id_and_stale_offline_same_platform() {
     .json(&json!({
       "username": "alice",
       "password": "secret123",
-      "deviceName": "Diehao Android",
+      "deviceName": "Senluo Android",
       "platform": "android"
     }))
     .send()
@@ -279,7 +279,7 @@ async fn login_dedups_same_device_id_and_stale_offline_same_platform() {
     .json(&json!({
       "username": "alice",
       "password": "secret123",
-      "deviceName": "Diehao Android",
+      "deviceName": "Senluo Android",
       "platform": "android"
     }))
     .send()
