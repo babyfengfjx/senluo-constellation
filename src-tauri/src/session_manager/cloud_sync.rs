@@ -330,7 +330,7 @@ impl SessionManager {
       if !spec.info.enabled {
         continue;
       }
-      if !acc.provider_id.is_web_isolated() && acc.auth_state == AuthState::LoggedOut {
+      if !acc.provider_id.is_custom() && acc.auth_state == AuthState::LoggedOut {
         continue;
       }
       let key_str = format!("{}:{}", acc.provider_id.as_str(), acc.uuid);

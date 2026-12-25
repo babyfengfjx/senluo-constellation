@@ -2781,7 +2781,7 @@ impl SessionManager {
         return Ok(snap);
       }
 
-      if !provider_id.is_web_isolated() {
+      if !provider_id.is_custom() {
         if let Some(summary) = win_cold_summary {
           self.apply_cookie_expiry_summary(app, &key, summary).await;
         } else {

@@ -3182,7 +3182,7 @@ impl SessionManager {
   }
 
   async fn probe_account_session_still_valid(&self, app: &AppHandle, key: &AccountKey) -> bool {
-    if key.provider_id.is_web_isolated() {
+    if key.provider_id.is_custom() {
       return false;
     }
     let (proxy_url, profile_dir) = {
@@ -3285,7 +3285,7 @@ impl SessionManager {
       provider_id: provider_id.clone(),
       uuid: uuid.clone(),
     };
-    if !force && !provider_id.is_web_isolated() && self.probe_account_session_still_valid(app, &key).await
+    if !force && !provider_id.is_custom() && self.probe_account_session_still_valid(app, &key).await
     {
       crate::observability::log_account_audit(
         provider_id.as_str(),
@@ -3332,7 +3332,7 @@ impl SessionManager {
         self.hide_foreground_slot(app, next_seq, &mut locked).await;
       }
 
-      locked.store.accounts[idx].auth_state = if key.provider_id.is_web_isolated() {
+      locked.store.accounts[idx].auth_state = if key.provider_id.is_custom() {
         AuthState::Authenticated
       } else {
         AuthState::LoggedOut

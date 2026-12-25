@@ -2152,12 +2152,17 @@ pub(super) const IDENTITY_PROBE_JS: &str = r#"(() => {
     } catch (_) {}
     const host = (location.hostname || '').toLowerCase();
     const path = (location.pathname || '').toLowerCase();
+    const isWebOnlyHost = [
+      'deepseek.com', 'workbuddy.cn', 'workbuddy.ai', 'today.ai', 'qwenwork.cn',
+      'kimi.com', 'kimi.ai', 'moonshot.cn', 'copilot.microsoft.com', 'gemini.google.com'
+    ].some((d) => host === d || host.endsWith('.' + d));
     const isPrimary =
       host === 'muse.ai' || host.endsWith('.muse.ai') ||
       host === 'app.hark.com' || host.endsWith('.hark.com') ||
       host === 'cue.im' || host.endsWith('.cue.im') ||
       host === 'manus.im' || host.endsWith('.manus.im') ||
-      host === 'doubao.com' || host.endsWith('.doubao.com');
+      host === 'doubao.com' || host.endsWith('.doubao.com') ||
+      isWebOnlyHost;
     const isMetaAccountCenter = host === 'accountscenter.meta.com';
     const isExternalLoginHost =
       host === 'meta.com' || host.endsWith('.meta.com') ||
@@ -2305,7 +2310,8 @@ pub(super) const IDENTITY_PROBE_JS: &str = r#"(() => {
         return makeLoggedOut(false);
       }
     }
-    if (/^\/(login|signin|signup|auth|sso|verify-phone)(?:\/|$)/.test(path)) {
+    if (/^\/(login|signin|signup|auth|sso|verify-phone)(?:\/|$)/.test(path) ||
+        (isWebOnlyHost && /^\/(sign_in|sign-in|log_in|log-in|sign_up|sign-up|passport|account\/login)(?:\/|$)/.test(path))) {
       return makeLoggedOut(false);
     }
     let cachedBodyText = null;
@@ -2349,6 +2355,10 @@ pub(super) const IDENTITY_PROBE_JS: &str = r#"(() => {
         window.__maamAuthCheck.reason = '';
         window.__maamAuthCheck.checkedAt = Date.now();
       }
+    }
+    if (isWebOnlyHost && !hasChatComposer) {
+      // 纯网页站点：没有输入框且没有登录表单时只算“加载中”，不误判为退登
+      return makeLoading();
     }
     if (!hasChatComposer) {
       const ac = window.__maamAuthCheck;

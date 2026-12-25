@@ -1247,7 +1247,22 @@ impl SessionManager {
         acc.lightweight_chat = true;
         startup_store_dirty = true;
       }
-      if acc.provider_id.is_web_isolated() {
+      if acc.provider_id.is_web_only_builtin() {
+        // 纯网页内置站点：仅修复 v0.9.16 遗留的“从未探测过就被标为失效”的账号；
+        // 之后的登录/失效由页面探针（登录表单 / 登录路径）自动判断。
+        if acc.auth_state == AuthState::LoggedOut && acc.auth_updated_at_ms == 0 {
+          acc.auth_state = AuthState::Authenticated;
+          acc.auth_updated_at_ms = now_ms();
+          startup_store_dirty = true;
+        }
+        if acc.auto_alias && acc.alias == "待登录账号" {
+          acc.alias = resolve_provider(&acc.provider_id)
+            .map(|s| s.info.short_name)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "网页账号".to_string());
+          startup_store_dirty = true;
+        }
+      } else if acc.provider_id.is_custom() {
         let needs_fix = acc.auth_state != AuthState::Authenticated
           || acc.cookie_expires_at_ms.is_some()
           || acc.cookie_session_only
@@ -2438,7 +2453,7 @@ impl SessionManager {
   }
 
   async fn check_and_alert_account_health(&self, app: &AppHandle, key: &AccountKey) {
-    if key.provider_id.is_web_isolated() {
+    if key.provider_id.is_custom() {
       return;
     }
     let acc_opt = {
