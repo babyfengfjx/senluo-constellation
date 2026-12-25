@@ -7,11 +7,11 @@ use tauri::Emitter;
 use url::Url;
 
 const LATEST_MANIFEST_URL: &str =
-  "https://github.com/ldjx7/multi-agent-account-manager/releases/latest/download/latest.json";
+  "https://github.com/babyfengfjx/multi-agent-account-manager/releases/latest/download/latest.json";
 const GITHUB_LATEST_API_URL: &str =
-  "https://api.github.com/repos/ldjx7/multi-agent-account-manager/releases/latest";
+  "https://api.github.com/repos/babyfengfjx/multi-agent-account-manager/releases/latest";
 const RELEASES_PAGE_URL: &str =
-  "https://github.com/ldjx7/multi-agent-account-manager/releases";
+  "https://github.com/babyfengfjx/multi-agent-account-manager/releases";
 const RAW_SERVER_URL: &str = match option_env!("DIEHAO_SERVER_URL") {
   Some(v) => v,
   None => "",
@@ -1721,7 +1721,25 @@ fn special_thanks_has_entries(info: &SpecialThanksInfo) -> bool {
     || !info.binance.is_empty()
 }
 
+/// 本地定制分支：关闭上游的「特别感谢 / 赞赏名单」与社区二维码远端拉取。
+const LOCAL_ADS_DISABLED: bool = true;
+
 pub async fn fetch_special_thanks(force: bool) -> Result<SpecialThanksInfo, String> {
+  // 本地定制分支：关闭上游的「特别感谢 / 赞赏名单」远端拉取（含 raw.githubusercontent 与
+  // 官方服务器 /v1/thanks/latest），返回空名单，前端入口同步移除。
+  if LOCAL_ADS_DISABLED {
+    return Ok(SpecialThanksInfo {
+      title: "特别感谢".to_string(),
+      subtitle: String::new(),
+      footer_tip: String::new(),
+      updated_at: None,
+      qq: Vec::new(),
+      wechat: Vec::new(),
+      alipay: Vec::new(),
+      binance: Vec::new(),
+      source: "local".to_string(),
+    });
+  }
   let cache_lock = SPECIAL_THANKS_CACHE
     .get_or_init(|| async { tokio::sync::Mutex::new(None) })
     .await;

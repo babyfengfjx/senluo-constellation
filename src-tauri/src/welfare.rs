@@ -779,11 +779,19 @@ fn sanitize_sponsors(val: &Value, version: i64, updated_at_ms: i64) -> SponsorsP
   }
 }
 
+/// 本地定制分支：关闭上游的赞助商/广告、抽奖福利与公告推送。
+/// 置为 true 时不发起任何广告/福利相关的远端请求，直接返回空载荷，
+/// 前端对应入口（顶栏赞助 chip、福利 chip、横幅、侧栏赞助位、公告角标）随之不渲染。
+const LOCAL_ADS_DISABLED: bool = true;
+
 pub async fn fetch_sponsors(
   fallback_url: Option<&str>,
   token: Option<&str>,
   force: bool,
 ) -> SponsorsPayload {
+  if LOCAL_ADS_DISABLED {
+    return SponsorsPayload::disabled();
+  }
   let Some((base_url, is_official)) = resolve_welfare_base_url(fallback_url) else {
     return SponsorsPayload::disabled();
   };
@@ -1036,6 +1044,9 @@ pub async fn fetch_announcements(
   client_version: &str,
   force: bool,
 ) -> AnnouncementsPayload {
+  if LOCAL_ADS_DISABLED {
+    return AnnouncementsPayload::empty();
+  }
   let Some((base_url, _)) = resolve_welfare_base_url(fallback_url) else {
     return AnnouncementsPayload::empty();
   };
@@ -1109,6 +1120,9 @@ pub async fn fetch_current_lottery(
   token: Option<&str>,
   force: bool,
 ) -> LotteryCurrentPayload {
+  if LOCAL_ADS_DISABLED {
+    return LotteryCurrentPayload::empty();
+  }
   let Some((base_url, _)) = resolve_welfare_base_url(fallback_url) else {
     return LotteryCurrentPayload::empty();
   };
@@ -1244,6 +1258,9 @@ pub async fn fetch_my_wins(
   fallback_url: Option<&str>,
   token: Option<&str>,
 ) -> MyWinsPayload {
+  if LOCAL_ADS_DISABLED {
+    return MyWinsPayload::empty();
+  }
   let Some((base_url, _)) = resolve_welfare_base_url(fallback_url) else {
     return MyWinsPayload::empty();
   };
