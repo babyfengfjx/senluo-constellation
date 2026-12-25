@@ -256,6 +256,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
     .route("/v1/auth/devices", get(list_devices_handler))
     .route("/v1/auth/devices/:device_id", delete(revoke_device_handler))
     .route("/v1/auth/logout", post(logout_handler))
+    .route("/v1/auth/change-password", post(change_password_handler))
+    .route("/v1/sync/reset-e2ee", post(reset_e2ee_handler))
     .route("/v1/snapshot", get(get_snapshot_handler).put(put_snapshot_handler))
     .route("/v1/events", get(get_events_handler).post(post_events_handler))
     .route("/v1/ws", get(ws_handler))
@@ -807,6 +809,120 @@ async fn logout_handler(State(state): State<Arc<AppState>>, headers: HeaderMap) 
     );
   }
   state.disconnect_device(&authed.user_id, &authed.device_id);
+  Json(json!({ "ok": true })).into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ChangePasswordReq {
+  old_password: String,
+  new_password: String,
+}
+
+async fn change_password_handler(
+  State(state): State<Arc<AppState>>,
+  headers: HeaderMap,
+  Json(req): Json<ChangePasswordReq>,
+) -> Response {
+  let authed = match authenticate_request(&state, &headers, None) {
+    Ok(a) => a,
+    Err(resp) => return resp,
+  };
+  let new_password = match validate_password(&req.new_password) {
+    Ok(p) => p.to_string(),
+    Err(resp) => return resp,
+  };
+  let conn = match state.db.lock() {
+    Ok(c) => c,
+    Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "db_lock", "服务繁忙"),
+  };
+  let row: Option<String> = conn
+    .query_row(
+      "SELECT password_hash FROM users WHERE id = ?1",
+      params![authed.user_id],
+      |r| r.get(0),
+    )
+    .optional()
+    .ok()
+    .flatten();
+  let Some(pwd_hash) = row else {
+    return json_error(StatusCode::UNAUTHORIZED, "invalid_token", "账号不存在或已失效");
+  };
+  if !verify_password(&req.old_password, &pwd_hash) {
+    return json_error(StatusCode::BAD_REQUEST, "invalid_old_password", "原密码不正确");
+  }
+  let new_hash = hash_password(&new_password);
+  if conn
+    .execute(
+      "UPDATE users SET password_hash = ?1 WHERE id = ?2",
+      params![new_hash, authed.user_id],
+    )
+    .is_err()
+  {
+    return json_error(StatusCode::INTERNAL_SERVER_ERROR, "db_write", "修改密码失败");
+  }
+  // 改密后其他设备全部下线（保留当前设备）
+  let revoked: Vec<String> = {
+    let mut stmt = match conn.prepare(
+      "SELECT id FROM devices WHERE user_id = ?1 AND id != ?2",
+    ) {
+      Ok(s) => s,
+      Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "db_query", "查询设备失败"),
+    };
+    let rows = stmt.query_map(params![authed.user_id, authed.device_id], |r| r.get::<_, String>(0));
+    match rows {
+      Ok(m) => m.flatten().collect(),
+      Err(_) => Vec::new(),
+    }
+  };
+  let _ = conn.execute(
+    "DELETE FROM devices WHERE user_id = ?1 AND id != ?2",
+    params![authed.user_id, authed.device_id],
+  );
+  drop(conn);
+  for dev in &revoked {
+    state.disconnect_device(&authed.user_id, dev);
+  }
+  Json(json!({ "ok": true, "revokedDeviceCount": revoked.len() })).into_response()
+}
+
+async fn reset_e2ee_handler(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+  let authed = match authenticate_request(&state, &headers, None) {
+    Ok(a) => a,
+    Err(resp) => return resp,
+  };
+  {
+    let mut conn = match state.db.lock() {
+      Ok(c) => c,
+      Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "db_lock", "服务繁忙"),
+    };
+    let tx = match conn.transaction() {
+      Ok(t) => t,
+      Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "db_tx", "事务开启失败"),
+    };
+    if tx
+      .execute("DELETE FROM snapshots WHERE user_id = ?1", params![authed.user_id])
+      .is_err()
+      || tx
+        .execute("DELETE FROM events WHERE user_id = ?1", params![authed.user_id])
+        .is_err()
+      || tx
+        .execute("DELETE FROM blobs WHERE user_id = ?1", params![authed.user_id])
+        .is_err()
+    {
+      return json_error(StatusCode::INTERNAL_SERVER_ERROR, "db_write", "重置云端密文失败");
+    }
+    if tx.commit().is_err() {
+      return json_error(StatusCode::INTERNAL_SERVER_ERROR, "db_commit", "提交失败");
+    }
+  }
+  let _ = std::fs::remove_dir_all(state.blobs_dir.join(&authed.user_id));
+  let notify = json!({
+    "type": "e2ee_reset",
+    "sourceDeviceId": authed.device_id,
+  })
+  .to_string();
+  state.broadcast_user(&authed.user_id, Some(&authed.device_id), &notify);
   Json(json!({ "ok": true })).into_response()
 }
 
