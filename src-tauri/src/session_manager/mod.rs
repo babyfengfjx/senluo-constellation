@@ -1247,7 +1247,7 @@ impl SessionManager {
         acc.lightweight_chat = true;
         startup_store_dirty = true;
       }
-      if acc.provider_id.is_custom() {
+      if acc.provider_id.is_web_isolated() {
         let needs_fix = acc.auth_state != AuthState::Authenticated
           || acc.cookie_expires_at_ms.is_some()
           || acc.cookie_session_only
@@ -2438,7 +2438,7 @@ impl SessionManager {
   }
 
   async fn check_and_alert_account_health(&self, app: &AppHandle, key: &AccountKey) {
-    if key.provider_id.is_custom() {
+    if key.provider_id.is_web_isolated() {
       return;
     }
     let acc_opt = {

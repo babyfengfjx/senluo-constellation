@@ -578,7 +578,7 @@ const BROADCAST_CHANNEL_STORAGE_KEY = "senluo_broadcast_channel";
 function getDefaultBroadcastPrompt(): string {
   return t("你好");
 }
-const BROADCAST_PROTOCOL_PROVIDERS: readonly ProviderId[] = ["muse", "hark", "cue", "xiaodou", "dot", "gemini"];
+const BROADCAST_PROTOCOL_PROVIDERS: readonly ProviderId[] = ["muse", "hark", "cue", "xiaodou", "dot"];
 const museNetDraftState: {
   inviteUrl: string;
   hostUuid: string;
@@ -2357,15 +2357,16 @@ const PROVIDER_LOGOS: Record<string, ProviderLogoSpec> = {
   cue: { src: "/logos/cue.png", fullBleed: true },
   xiaodou: { src: "/logos/xiaodou.png", fullBleed: true },
   dot: { src: "/logos/dot.png", fullBleed: false },
-  gemini: { src: "/logos/gemini.svg", fullBleed: true },
-  today: { src: "/logos/today.svg", fullBleed: true },
+  gemini: { src: "/logos/gemini.png", fullBleed: false },
+  copilot: { src: "/logos/copilot.ico", fullBleed: false },
+  today: { src: "/logos/today.png", fullBleed: true },
   workbuddy: { src: "/logos/workbuddy.svg", fullBleed: true },
-  qwenwork: { src: "/logos/qwenwork.svg", fullBleed: true },
-  deepseek: { src: "/logos/deepseek.svg", fullBleed: true },
-  kimi: { src: "/logos/kimi.svg", fullBleed: true },
+  qwenwork: { src: "/logos/qwenwork.png", fullBleed: true },
+  deepseek: { src: "/logos/deepseek.png", fullBleed: true },
+  kimi: { src: "/logos/kimi.png", fullBleed: true },
 };
 
-const UNSUPPORTED_BUILTIN_PROVIDER_IDS = new Set(["grok", "instinct", "gemini"]);
+const UNSUPPORTED_BUILTIN_PROVIDER_IDS = new Set(["grok", "instinct"]);
 const LOCAL_HIDDEN_BUILTIN_PROVIDER_IDS = new Set(["instinct", "grok", "dot"]);
 
 function isHiddenBuiltinProviderId(providerId?: string | null): boolean {
@@ -4444,8 +4445,10 @@ function toggleDesktopCollapsedGroup(groupKey: string): void {
 
 type AccountPresenceState = "online" | "low" | "limited" | "offline" | "unknown";
 
+const WEB_ONLY_BUILTIN_PROVIDER_IDS = new Set(["today", "workbuddy", "qwenwork", "deepseek", "kimi", "copilot", "gemini", "instinct", "grok"]);
+
 function isCustomProviderId(providerId: string): boolean {
-  return providerId.startsWith("custom-");
+  return providerId.startsWith("custom-") || WEB_ONLY_BUILTIN_PROVIDER_IDS.has(providerId);
 }
 
 function resolveAccountPresence(
@@ -17883,7 +17886,7 @@ function renderDesktopControlFloatingBar(): string {
 
 function usesNativeDirectStage(acc: AccountRecord | undefined): boolean {
   if (!acc) return false;
-  if (acc.providerId === "cue" || acc.providerId === "dot" || acc.providerId === "gemini") return true;
+  if (acc.providerId === "cue" || acc.providerId === "dot") return true;
   if (acc.providerId === "xiaodou") {
     return Boolean(acc.lightweightChat) || isMobilePlatform(snapshot?.platform);
   }
@@ -19534,6 +19537,7 @@ function memberProviderTag(providerId: string): string {
   if (providerId === "qwenwork") return "千问办公";
   if (providerId === "deepseek") return "DeepSeek";
   if (providerId === "kimi") return "Kimi";
+  if (providerId === "copilot") return "Copilot";
   if (providerId === "api") return "API";
   if (providerId === "cli") return "CLI";
   return providerId;

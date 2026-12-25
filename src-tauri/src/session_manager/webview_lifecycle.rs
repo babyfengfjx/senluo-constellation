@@ -5456,7 +5456,7 @@ impl SessionManager {
     key: &AccountKey,
     view_instance_id: u64,
   ) -> Option<ManagerSnapshot> {
-    if key.provider_id.is_custom() || !Self::is_view_instance_valid(locked, key, view_instance_id) {
+    if key.provider_id.is_web_isolated() || !Self::is_view_instance_valid(locked, key, view_instance_id) {
       return None;
     }
 
@@ -5566,7 +5566,7 @@ impl SessionManager {
     key: &AccountKey,
     summary: platform::CookieExpirySummary,
   ) {
-    if key.provider_id.is_custom() {
+    if key.provider_id.is_web_isolated() {
       return;
     }
     self.invalidate_windows_protocol_cookie_cache(key);
@@ -5615,7 +5615,7 @@ impl SessionManager {
     key: AccountKey,
     force: bool,
   ) {
-    if key.provider_id.is_custom() {
+    if key.provider_id.is_web_isolated() {
       return;
     }
     const COOKIE_CHECK_COOLDOWN_MS: u64 = 10 * 60 * 1000;
@@ -5831,7 +5831,7 @@ impl SessionManager {
       }
     }
 
-    let needs_cookie_check = !key.provider_id.is_custom()
+    let needs_cookie_check = !key.provider_id.is_web_isolated()
       && (became_authenticated
         || (target.cookie_expires_at_ms.is_none() && !target.cookie_session_only));
 

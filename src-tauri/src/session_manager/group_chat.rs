@@ -172,6 +172,10 @@ impl SessionManager {
       "DeepSeek"
     } else if provider_id.as_str() == "kimi" {
       "Kimi"
+    } else if provider_id.as_str() == "copilot" {
+      "Copilot"
+    } else if provider_id.as_str() == "gemini" {
+      "Gemini"
     } else if provider_id.is_api() {
       "API"
     } else if provider_id.is_cli() {

@@ -199,7 +199,7 @@ impl SessionManager {
     }
     let trimmed = raw_alias.trim();
     let (alias, auto_alias) = if trimmed.is_empty() {
-      if provider_id.is_custom() {
+      if provider_id.is_web_isolated() {
         let fallback_name = spec.info.short_name.trim();
         (
           if fallback_name.is_empty() {
@@ -292,7 +292,7 @@ impl SessionManager {
         }
       };
 
-      let initial_auth = if provider_id.is_custom() {
+      let initial_auth = if provider_id.is_web_isolated() {
         AuthState::Authenticated
       } else if parsed_cookie_specs.is_some() {
         AuthState::Unknown
@@ -2739,7 +2739,7 @@ impl SessionManager {
         {
           dot_protocol_mode = target.provider_id.is_dot() || target.provider_id.is_gemini();
           xiaodou_protocol_mode = target.provider_id.is_xiaodou() && target.lightweight_chat;
-          target.auth_state = if provider_id.is_custom() {
+          target.auth_state = if provider_id.is_web_isolated() {
             AuthState::Authenticated
           } else {
             AuthState::Unknown
@@ -2781,7 +2781,7 @@ impl SessionManager {
         return Ok(snap);
       }
 
-      if !provider_id.is_custom() {
+      if !provider_id.is_web_isolated() {
         if let Some(summary) = win_cold_summary {
           self.apply_cookie_expiry_summary(app, &key, summary).await;
         } else {
@@ -2824,7 +2824,7 @@ impl SessionManager {
           .iter_mut()
           .find(|a| a.provider_id == key.provider_id && a.uuid == key.uuid)
         {
-          target.auth_state = if provider_id.is_custom() {
+          target.auth_state = if provider_id.is_web_isolated() {
             AuthState::Authenticated
           } else {
             AuthState::Unknown

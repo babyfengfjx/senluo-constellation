@@ -330,7 +330,7 @@ impl SessionManager {
       if !spec.info.enabled {
         continue;
       }
-      if !acc.provider_id.is_custom() && acc.auth_state == AuthState::LoggedOut {
+      if !acc.provider_id.is_web_isolated() && acc.auth_state == AuthState::LoggedOut {
         continue;
       }
       let key_str = format!("{}:{}", acc.provider_id.as_str(), acc.uuid);
@@ -799,7 +799,7 @@ impl SessionManager {
             .get(&incoming_key_str)
             .is_some_and(|list| !list.is_empty());
           let incoming_authenticated =
-            incoming.auth_state == AuthState::Authenticated || incoming.provider_id.is_custom();
+            incoming.auth_state == AuthState::Authenticated || incoming.provider_id.is_web_isolated();
           let blocked_by_active_login = existing.auth_state != AuthState::Authenticated
             && active_login_guard_ms.is_some_and(|login_ts| {
               incoming.auth_updated_at_ms == 0 || incoming.auth_updated_at_ms < login_ts
@@ -989,7 +989,7 @@ impl SessionManager {
             .group_name
             .as_deref()
             .and_then(crate::storage::normalize_account_group_name);
-          rec.auth_state = if rec.provider_id.is_custom() {
+          rec.auth_state = if rec.provider_id.is_web_isolated() {
             AuthState::Authenticated
           } else {
             AuthState::Unknown
@@ -1864,7 +1864,7 @@ impl SessionManager {
           .find(|a| a.provider_id == key.provider_id && a.uuid == key.uuid)
         {
           target.auth_state =
-            if target.provider_id.is_custom() || was_authenticated_before_sync.contains(key) {
+            if target.provider_id.is_web_isolated() || was_authenticated_before_sync.contains(key) {
               AuthState::Authenticated
             } else {
               AuthState::Unknown

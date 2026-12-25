@@ -63,8 +63,22 @@ impl ProviderId {
     self.0 == "dot"
   }
 
+  /// Senluo: Gemini 改走隔离 WebView（网页模式），不再使用原生协议直连，故恒为 false，
+  /// 这样所有原生协议分支都不会命中 Gemini。
   pub fn is_gemini(&self) -> bool {
-    self.0 == "gemini"
+    false
+  }
+
+  /// 纯网页隔离的内置站点（没有协议探针，登录态由网页自身维护）。
+  pub fn is_web_only_builtin(&self) -> bool {
+    matches!(
+      self.as_str(),
+      "today" | "workbuddy" | "qwenwork" | "deepseek" | "kimi" | "copilot" | "gemini" | "instinct" | "grok"
+    )
+  }
+
+  pub fn is_web_isolated(&self) -> bool {
+    self.is_custom() || self.is_web_only_builtin()
   }
 
   pub fn is_api(&self) -> bool {
@@ -96,6 +110,7 @@ impl ProviderId {
         | "qwenwork"
         | "deepseek"
         | "kimi"
+        | "copilot"
     )
   }
 
@@ -375,7 +390,7 @@ pub fn builtin_provider_specs() -> Vec<ProviderSpec> {
         name: "Gemini · Google".to_string(),
         short_name: "Gemini".to_string(),
         enabled: true,
-        status_text: "暂未支持".to_string(),
+        status_text: "网页隔离".to_string(),
         entry_url: "https://gemini.google.com/app".to_string(),
         homepage_url: "https://gemini.google.com/app".to_string(),
         callback_origins: vec!["https://gemini.google.com".to_string()],
@@ -389,6 +404,10 @@ pub fn builtin_provider_specs() -> Vec<ProviderSpec> {
         "googleusercontent.com".to_string(),
         "lh3.googleusercontent.com".to_string(),
         "content-push.googleapis.com".to_string(),
+        "gstatic.com".to_string(),
+        "googleapis.com".to_string(),
+        "myaccount.google.com".to_string(),
+        "apple.com".to_string(),
       ],
     },
     builtin_web_provider(
@@ -456,7 +475,7 @@ pub fn builtin_provider_specs() -> Vec<ProviderSpec> {
     builtin_web_provider(
       "kimi",
       "Kimi",
-      "https://kimi.moonshot.cn/",
+      "https://www.kimi.com/",
       &[
         "moonshot.cn",
         "kimi.com",
@@ -464,6 +483,28 @@ pub fn builtin_provider_specs() -> Vec<ProviderSpec> {
         "open.weixin.qq.com",
         "wx.qq.com",
         "accounts.google.com",
+      ],
+    ),
+    builtin_web_provider(
+      "copilot",
+      "Copilot",
+      "https://copilot.microsoft.com/",
+      &[
+        "copilot.microsoft.com",
+        "microsoft.com",
+        "live.com",
+        "login.live.com",
+        "login.microsoftonline.com",
+        "microsoftonline.com",
+        "bing.com",
+        "msauth.net",
+        "msftauth.net",
+        "office.com",
+        "office.net",
+        "github.com",
+        "accounts.google.com",
+        "appleid.apple.com",
+        "idmsa.apple.com",
       ],
     ),
   ]
