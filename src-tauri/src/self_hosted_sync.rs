@@ -256,44 +256,6 @@ pub fn same_server_origin(a: &str, b: &str) -> bool {
     && ua.port_or_known_default() == ub.port_or_known_default()
 }
 
-const LEGACY_OFFICIAL_SERVER_URLS: &[&str] = &["https://ldjx7.dpdns.org"];
-
-pub fn is_legacy_official_server_url(raw: &str) -> bool {
-  LEGACY_OFFICIAL_SERVER_URLS
-    .iter()
-    .any(|legacy| same_server_origin(raw, legacy))
-}
-
-pub fn migrate_legacy_official_server_urls(store: &mut crate::storage::AccountsStoreFile) -> bool {
-  let Some(official) = official_server_url() else {
-    return false;
-  };
-  migrate_legacy_official_server_urls_to(store, &official)
-}
-
-fn migrate_legacy_official_server_urls_to(
-  store: &mut crate::storage::AccountsStoreFile,
-  official: &str,
-) -> bool {
-  let mut changed = false;
-  if !store.cloud_account.server_url.trim().is_empty()
-    && is_legacy_official_server_url(&store.cloud_account.server_url)
-    && !same_server_origin(&store.cloud_account.server_url, official)
-  {
-    store.cloud_account.server_url = official.to_string();
-    changed = true;
-  }
-  if store.settings.webdav.provider == CloudSyncProvider::SelfHosted
-    && !store.settings.webdav.url.trim().is_empty()
-    && is_legacy_official_server_url(&store.settings.webdav.url)
-    && !same_server_origin(&store.settings.webdav.url, official)
-  {
-    store.settings.webdav.url = official.to_string();
-    changed = true;
-  }
-  changed
-}
-
 pub fn normalize_self_hosted_url(raw_url: &str) -> Result<String, String> {
   let clean = normalize_http_sync_url(raw_url, "自建同步服务")?;
   let mut parsed = Url::parse(&clean).map_err(|_| "自建同步服务地址格式无效".to_string())?;
@@ -1684,22 +1646,4 @@ mod tests {
     assert_eq!(f1.len(), 32);
   }
 
-  #[test]
-  fn migrate_legacy_official_server_urls_rewrites_only_legacy_official() {
-    let mut store = crate::storage::AccountsStoreFile::default();
-    store.cloud_account.server_url = "https://ldjx7.dpdns.org".to_string();
-    store.settings.webdav.provider = CloudSyncProvider::SelfHosted;
-    store.settings.webdav.url = "https://ldjx7.dpdns.org/".to_string();
-    assert!(migrate_legacy_official_server_urls_to(&mut store, "https://api.senluo.top"));
-    assert_eq!(store.cloud_account.server_url, "https://api.senluo.top");
-    assert_eq!(store.settings.webdav.url, "https://api.senluo.top");
-    assert!(!migrate_legacy_official_server_urls_to(&mut store, "https://api.senluo.top"));
-
-    store.cloud_account.server_url = "https://my-self-host.example.com".to_string();
-    store.settings.webdav.provider = CloudSyncProvider::Webdav;
-    store.settings.webdav.url = "https://ldjx7.dpdns.org".to_string();
-    assert!(!migrate_legacy_official_server_urls_to(&mut store, "https://api.senluo.top"));
-    assert_eq!(store.cloud_account.server_url, "https://my-self-host.example.com");
-    assert_eq!(store.settings.webdav.url, "https://ldjx7.dpdns.org");
-  }
 }
