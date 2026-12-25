@@ -7133,30 +7133,30 @@ mod tests {
     assert_eq!(format_account_proxy(&https_local), "https://127.0.0.1:7890");
     let https_auth = parse_account_proxy("https://user:pass@proxy.example.com:8443").unwrap().unwrap();
     assert_eq!(format_account_proxy(&https_auth), "https://user:pass@proxy.example.com:8443");
-    let bare_auth = parse_account_proxy("zezzxzdwzr:ipimrwmowemqy@202.68.187.94:8022")
+    let bare_auth = parse_account_proxy("demo_user:demo_pass@198.51.100.10:8022")
       .unwrap()
       .unwrap();
     assert_eq!(
       format_account_proxy(&bare_auth),
-      "http://zezzxzdwzr:ipimrwmowemqy@202.68.187.94:8022"
+      "http://demo_user:demo_pass@198.51.100.10:8022"
     );
-    let bare_host_port = parse_account_proxy("202.68.187.94:8022").unwrap().unwrap();
-    assert_eq!(format_account_proxy(&bare_host_port), "http://202.68.187.94:8022");
+    let bare_host_port = parse_account_proxy("198.51.100.10:8022").unwrap().unwrap();
+    assert_eq!(format_account_proxy(&bare_host_port), "http://198.51.100.10:8022");
     let bare_ipv6 = parse_account_proxy("[::1]:7890").unwrap().unwrap();
     assert_eq!(format_account_proxy(&bare_ipv6), "http://[::1]:7890");
-    let bare_colon4 = parse_account_proxy("202.68.187.94:8022:zezzxzdwzr:ipimrwmowemqy")
+    let bare_colon4 = parse_account_proxy("198.51.100.10:8022:demo_user:demo_pass")
       .unwrap()
       .unwrap();
     assert_eq!(
       format_account_proxy(&bare_colon4),
-      "http://zezzxzdwzr:ipimrwmowemqy@202.68.187.94:8022"
+      "http://demo_user:demo_pass@198.51.100.10:8022"
     );
-    let socket5_typo = parse_account_proxy("socket5://zezzxzdwzr:ipimrwmowemqy@202.68.187.94:8022")
+    let socket5_typo = parse_account_proxy("socket5://demo_user:demo_pass@198.51.100.10:8022")
       .unwrap()
       .unwrap();
     assert_eq!(
       format_account_proxy(&socket5_typo),
-      "socks5://zezzxzdwzr:ipimrwmowemqy@202.68.187.94:8022"
+      "socks5://demo_user:demo_pass@198.51.100.10:8022"
     );
     let socks_short = parse_account_proxy("socks://127.0.0.1:1080").unwrap().unwrap();
     assert_eq!(format_account_proxy(&socks_short), "socks5://127.0.0.1:1080");

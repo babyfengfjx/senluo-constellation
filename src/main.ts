@@ -2585,6 +2585,8 @@ const PROJECT_GITHUB_URL = "https://github.com/babyfengfjx/senluo-constellation"
 // 后端 welfare.rs / updater.rs 的 LOCAL_ADS_DISABLED 已让相关载荷为空，
 // 这里再把残留的 UI 入口（顶栏 chip、横幅、移动端福利区、公告角标）一并屏蔽。
 const LOCAL_ADS_DISABLED = true;
+// 本地定制分支：彻底禁用遥测统计循环与云端诊断上报（与 PRIVACY.md 声明保持一致）。
+const LOCAL_TELEMETRY_DISABLED = true;
 // 本地定制分支：自建同步服务未实现邮箱验证码类接口（password-reset / email bind），
 // 隐藏「找回密码」入口，避免点了必然失败。改密码走账号面板内的「修改密码」（已实现）。
 const LOCAL_HIDE_EMAIL_RESET = true;
@@ -6127,6 +6129,9 @@ let welfareRefreshSeq = 0;
 let welfareRefreshInFlight: Promise<void> | null = null;
 
 async function refreshWelfareData(force = false, silent = true): Promise<void> {
+  if (LOCAL_ADS_DISABLED) {
+    return;
+  }
   if (welfareRefreshInFlight && !force) {
     return welfareRefreshInFlight;
   }
@@ -6403,6 +6408,9 @@ if (typeof window !== "undefined") {
 }
 
 async function openWelfareModal(preferredTab?: "lottery" | "wins", force = false): Promise<void> {
+  if (LOCAL_ADS_DISABLED) {
+    return;
+  }
   const hasRound = hasActiveLotteryRound();
   const unclaimed = getUnclaimedWinsCount();
   const forceWinsAllowed = preferredTab === "wins";
@@ -7282,7 +7290,7 @@ function renderDesktopTopCapsuleBar(state: ManagerSnapshot): string {
               : `<span class="computer-control-dot" aria-hidden="true"></span>`;
           return `<button id="topbar-computer-control-btn" class="glass-icon-pill computer-control-pill ${activeClass}" title="${escapeHtml(tip)}" type="button">${ICON_COMPUTER_CONTROL}${badgeHtml}</button>`;
         })()}
-        <button id="topbar-refresh-btn" class="glass-icon-pill ${topbarRefreshing ? "spinning" : ""}" title="${tHtml("立即刷新云端配置（赞助商 / 福利活动 / 账号状态）")}" type="button" ${topbarRefreshing ? "disabled" : ""}>${ICON_REFRESH}</button>
+        <button id="topbar-refresh-btn" class="glass-icon-pill ${topbarRefreshing ? "spinning" : ""}" title="${tHtml("立即刷新账号与同步状态")}" type="button" ${topbarRefreshing ? "disabled" : ""}>${ICON_REFRESH}</button>
         <button id="glass-cmd-palette-btn" class="glass-cmd-pill" title="${tHtml("打开快速命令与搜索")}" type="button">
           <span>${tHtml("命令")}</span>
           <span class="glass-cmd-kbd">${kbdText}</span>
@@ -7302,7 +7310,7 @@ function renderDesktopTopCapsuleBar(state: ManagerSnapshot): string {
           if (!loggedIn) {
             return `<button id="open-account-btn" class="glass-account-pill" title="${tHtml("登录或注册森罗星群账号")}" type="button"><span class="glass-account-icon">${ICON_ME}</span><span>${tHtml("登录")}</span></button>`;
           }
-          return `<button id="open-account-btn" class="glass-account-pill is-logged-in" title="${tHtml("管理森罗星群账号：{0}", acctName)}" type="button"><span class="glass-account-avatar">${escapeHtml(initial)}</span><span class="glass-account-name">${escapeHtml(acctName)}</span>${showProUi && isPro ? `<span class="account-pro-badge">PRO</span>` : ""}</button>`;
+          return `<button id="open-account-btn" class="glass-account-pill is-logged-in" title="${tHtml("管理森罗星群账号：{0}", escapeHtml(acctName))}" type="button"><span class="glass-account-avatar">${escapeHtml(initial)}</span><span class="glass-account-name">${escapeHtml(acctName)}</span>${showProUi && isPro ? `<span class="account-pro-badge">PRO</span>` : ""}</button>`;
         })()}
         <button id="sync-btn" class="glass-icon-pill ${syncInd?.dotClass === "online" ? "active" : ""}" title="${escapeHtml(syncInd ? syncInd.tooltip : t("多端加密同步"))}" type="button">${ICON_SYNC}</button>
         ${updateState.result?.hasUpdate || updateState.result?.hotUpdateAvailable || updateState.result?.graceUpdateRequired || updateState.result?.forceUpdateRequired ? `<button id="check-update-btn" class="lg-topbar-chip active" title="${tHtml("发现新版本")}" type="button">${tHtml("更新")}</button>` : ""}
@@ -13000,7 +13008,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
         </div>
       </div>
       ` : ""}
-      ${state.officialServerUrl?.trim() ? `
+      ${!LOCAL_TELEMETRY_DISABLED && state.officialServerUrl?.trim() ? `
       <div class="setting-field">
         <label class="setting-row" for="modal-telemetry-enabled-checkbox">
           <span class="setting-label">${tHtml("可选使用统计（默认关闭，帮助改进常用功能与稳定性）")}</span>
@@ -13011,13 +13019,13 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
       ` : ""}
       <div class="setting-field">
         <div class="setting-field-head">
-          <span class="modal-desc">${tHtml("一键收集并上报脱敏日志")}</span>
+          <span class="modal-desc">${tHtml("一键收集脱敏诊断日志（仅本地导出）")}</span>
         </div>
         <div class="modal-hint" style="margin-bottom:6px;">${tHtml("遇到闪退、掉线或报错时可手动收集运行日志；已自动剥离 Cookie、Token、密钥、邮箱、手机号与本机用户名，决不会自动上传。")}</div>
         <input id="modal-diag-summary-input" class="modal-input" maxlength="300" placeholder="${tHtml("补充遇到的问题简述（选填，例如：macOS 切号闪退 / 群聊报 TLS 错误）")}" value="${escapeHtml(modal.diagSummary)}" ${saving || modal.diagBusy ? "disabled" : ""} />
         <div class="preset-chips" style="margin-top:8px;">
           <button id="modal-diag-preview-btn" class="btn mini-test-btn" type="button" ${saving || modal.diagBusy ? "disabled" : ""}>${modal.diagBusy ? tHtml("生成中...") : tHtml("预览脱敏日志")}</button>
-          ${state.officialServerUrl?.trim() ? `<button id="modal-diag-submit-btn" class="btn primary mini-test-btn" type="button" ${saving || modal.diagBusy ? "disabled" : ""}>${tHtml("一键上报日志")}</button>` : ""}
+          ${!LOCAL_TELEMETRY_DISABLED && state.officialServerUrl?.trim() ? `<button id="modal-diag-submit-btn" class="btn primary mini-test-btn" type="button" ${saving || modal.diagBusy ? "disabled" : ""}>${tHtml("一键上报日志")}</button>` : ""}
           <button id="modal-diag-export-btn" class="btn mini-test-btn" type="button" ${saving || modal.diagBusy ? "disabled" : ""}>${tHtml("导出本地日志")}</button>
         </div>
         ${modal.diagError ? `<div class="update-error-box" style="margin-top:8px;" role="alert">${escapeHtml(tBackend(modal.diagError))}</div>` : ""}
@@ -13167,7 +13175,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
           </div>
           <input id="appearance-perf-mode" class="setting-checkbox" type="checkbox" ${appearanceConfig.performanceMode ? "checked" : ""} />
         </label>
-        ${isSponsorBannerDismissible() && (getActiveBannerSponsors().length > 0 || getActiveSidebarSponsors().length > 0 || isSponsorBannerPermanentlyHidden()) ? `
+        ${!LOCAL_ADS_DISABLED && isSponsorBannerDismissible() && (getActiveBannerSponsors().length > 0 || getActiveSidebarSponsors().length > 0 || isSponsorBannerPermanentlyHidden()) ? `
         <label class="setting-row" style="padding:4px 0 0;" for="appearance-sponsor-banner-enabled">
           <div>
             <div class="appearance-title">${tHtml("显示赞助专区与横幅")}</div>
@@ -16234,6 +16242,10 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
             <button id="account-refresh-btn" class="mini-btn" type="button" ${anyBusy ? "disabled" : ""}>${aModal.devicesBusy ? tHtml("刷新中") : tHtml("刷新")}</button>
           </div>
 
+          ${
+            LOCAL_ADS_DISABLED
+              ? ""
+              : `
           <div class="account-panel-section account-wins-bar">
             <div class="account-section-head" style="margin-bottom:0">
               <span class="account-section-title">🏆 ${tHtml("我的奖品 / 领奖中心")}</span>
@@ -16249,6 +16261,8 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
               </div>
             </div>
           </div>
+          `
+          }
 
           ${
             proPluginAvailable && showProUi
@@ -16258,7 +16272,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                 <span class="account-section-title">${tHtml("Pro 会员授权")}</span>
                 <span class="account-section-meta">${
                   licMode === "licensed"
-                    ? tHtml("本机已激活（{0}）", proLicenseStatus?.plan || "Pro")
+                    ? tHtml("本机已激活（{0}）", escapeHtml(proLicenseStatus?.plan || "Pro"))
                     : licMode === "locked"
                       ? tHtml("待激活")
                       : tHtml("内测可用")
@@ -16266,7 +16280,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
               </div>
               ${proLicenseStatus?.policyNotice ? `<div class="modal-hint" style="margin-bottom:6px;">${escapeHtml(proLicenseStatus.policyNotice)}</div>` : ""}
               <div class="account-pro-redeem-row">
-                <input id="account-pro-code-input" class="modal-input" maxlength="512" autocomplete="off" autocapitalize="characters" placeholder="${tHtml("输入 Pro 兑换码（DH-XXXX…）或 DHPRO1. 授权码")}" value="${escapeHtml(aModal.proCode)}" ${anyBusy ? "disabled" : ""} />
+                <input id="account-pro-code-input" class="modal-input" maxlength="512" autocomplete="off" autocapitalize="characters" placeholder="${tHtml("输入 Pro 兑换码或授权码")}" value="${escapeHtml(aModal.proCode)}" ${anyBusy ? "disabled" : ""} />
                 <button id="account-pro-activate-btn" class="btn primary" type="button" ${anyBusy ? "disabled" : ""}>${aModal.proBusy ? tHtml("激活中...") : tHtml("激活")}</button>
                 ${
                   licMode === "licensed"
@@ -17591,7 +17605,7 @@ function renderMobileMeTab(state: ManagerSnapshot): string {
           const acct = state.cloudAccount;
           const loggedIn = Boolean(acct?.loggedIn);
           const acctName = acct?.username?.trim() || "";
-          const initial = acctName ? acctName[0].toUpperCase() : "D";
+          const initial = acctName ? acctName[0].toUpperCase() : "U";
           const isPro = isEffectiveAccountPro(state);
           const showProUi = shouldShowProAccountUi(state);
           const expMs = acct?.planExpiresAtMs || proLicenseStatus?.expiresAtMs || 0;

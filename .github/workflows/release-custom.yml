@@ -20,6 +20,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: release-custom-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   desktop:
     name: ${{ matrix.name }}
@@ -121,7 +125,6 @@ jobs:
       CARGO_PROFILE_RELEASE_OPT_LEVEL: z
       CARGO_PROFILE_RELEASE_LTO: thin
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
-      CARGO_PROFILE_RELEASE_PANIC: abort
       CARGO_PROFILE_RELEASE_STRIP: "true"
       APK_VARIANT: ${{ github.ref_type == 'tag' && 'release' || inputs.android_variant }}
     steps:
@@ -252,7 +255,14 @@ jobs:
                   txt,
                   count=1,
               )
-              p.write_text(txt, encoding="utf-8")
+          if "android:largeHeap" not in txt:
+              txt = re.sub(
+                  r'(<application\b)',
+                  r'\1 android:largeHeap="true"',
+                  txt,
+                  count=1,
+              )
+          p.write_text(txt, encoding="utf-8")
           PY
       - name: Build test APK
         if: env.APK_VARIANT == 'debug'
@@ -381,6 +391,8 @@ jobs:
           name: android-universal-release
           path: ${{ runner.temp }}/artifacts/android
       - name: Prepare release assets and latest.json
+        env:
+          MIN_SUPPORTED_VERSION: ${{ vars.SENLUO_MIN_SUPPORTED_VERSION || '0.9.7' }}
         run: |
           pub_dir="$RUNNER_TEMP/publish"
           mkdir -p "$pub_dir"
@@ -432,7 +444,7 @@ jobs:
             --arg notes "$notes" \
             --arg pub_date "$pub_date" \
             --arg release_page_url "https://github.com/${GITHUB_REPOSITORY}/releases/tag/${tag}" \
-            --arg min_supported_version "${{ vars.SENLUO_MIN_SUPPORTED_VERSION || '0.9.7' }}" \
+            --arg min_supported_version "$MIN_SUPPORTED_VERSION" \
             --arg win_url "${base_url}/senluo-constellation-windows-x64-setup.exe" \
             --arg win_sha "$win_sha" \
             --argjson win_size "$win_size" \
@@ -457,9 +469,18 @@ jobs:
                   sha256: $apk_sha,
                   filename: "senluo-constellation-android-universal-release.apk",
                   size: $apk_size
-                },
+                }
               }
             }' > "$pub_dir/latest.json"
+
+          (
+            cd "$pub_dir"
+            sha256sum \
+              senluo-constellation-windows-x64-setup.exe \
+              senluo-constellation-android-universal-release.apk \
+              senluo-constellation-browser-extension.zip \
+              latest.json > SHA256SUMS.txt
+          )
 
           echo "RELEASE_TAG=$tag" >> "$GITHUB_ENV"
           printf '%s\n' "$notes" > "$pub_dir/release-notes.txt"
@@ -473,6 +494,7 @@ jobs:
             "$pub_dir/senluo-constellation-android-universal-release.apk"
             "$pub_dir/senluo-constellation-browser-extension.zip"
             "$pub_dir/latest.json"
+            "$pub_dir/SHA256SUMS.txt"
           )
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" "${files[@]}" --clobber

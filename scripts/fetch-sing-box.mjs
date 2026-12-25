@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, copyFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join, resolve } from "node:path";
@@ -9,18 +10,21 @@ const TARGET_ASSETS = {
     binName: "sing-box",
     outName: "sing-box-aarch64-apple-darwin",
     isZip: false,
+    sha256: "74327e8cf7a78c584857a2214d0cfb4b0f29abcde8a063730723236117911b41",
   },
   "x86_64-apple-darwin": {
     archive: `sing-box-${SING_BOX_VERSION}-darwin-amd64.tar.gz`,
     binName: "sing-box",
     outName: "sing-box-x86_64-apple-darwin",
     isZip: false,
+    sha256: "df1a1df094aef7783405b31c2c10c375433bc7fef367d2e1836c18c9d81965e7",
   },
   "x86_64-pc-windows-msvc": {
     archive: `sing-box-${SING_BOX_VERSION}-windows-amd64.zip`,
     binName: "sing-box.exe",
     outName: "sing-box-x86_64-pc-windows-msvc.exe",
     isZip: true,
+    sha256: "41b9cc397ca6a0b364b3ac7abb6ce4fcc2fd925fde11b99e68441176a7014d0a",
   },
 };
 
@@ -69,6 +73,13 @@ async function fetchBinaryForTarget(target, binDir) {
     throw new Error(`Failed to download ${url}: HTTP ${resp.status}`);
   }
   const bytes = Buffer.from(await resp.arrayBuffer());
+  const actualSha = createHash("sha256").update(bytes).digest("hex");
+  if (actualSha !== spec.sha256) {
+    throw new Error(
+      `SHA-256 mismatch for ${spec.archive}: expected ${spec.sha256}, got ${actualSha}`
+    );
+  }
+  console.log(`[sing-box] verified sha256=${actualSha}`);
   const tmpDir = join(binDir, `.tmp-${target}`);
   rmSync(tmpDir, { recursive: true, force: true });
   mkdirSync(tmpDir, { recursive: true });

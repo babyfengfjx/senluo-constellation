@@ -40,10 +40,16 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - id: norm
+        env:
+          RAW_TAG: ${{ inputs.version_tag }}
         run: |
-          raw="${{ inputs.version_tag }}"
+          raw="${RAW_TAG}"
           raw="${raw#refs/tags/}"
           raw="$(printf '%s' "$raw" | tr -d '[:space:]')"
+          if [ -n "$raw" ] && ! printf '%s' "$raw" | grep -Eq '^[vV]?[0-9A-Za-z._-]+$'; then
+            echo "Invalid version_tag format" >&2
+            exit 1
+          fi
           semver="${raw#[vV]}"
           echo "raw_tag=$raw" >> "$GITHUB_OUTPUT"
           echo "semver_tag=$semver" >> "$GITHUB_OUTPUT"

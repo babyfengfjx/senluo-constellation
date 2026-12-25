@@ -1313,6 +1313,9 @@ pub async fn claim_lottery_win(
   token: &str,
   win_id: &str,
 ) -> Result<LotteryWinItem, String> {
+  if LOCAL_ADS_DISABLED {
+    return Err("当前版本未启用福利抽奖功能".to_string());
+  }
   let clean_base = is_allowed_server_base(base_url)
     .ok_or_else(|| "服务端地址无效".to_string())?;
   let clean_id = win_id.trim();
@@ -1373,6 +1376,9 @@ pub async fn join_lottery(
   token: &str,
   round_id: Option<String>,
 ) -> Result<LotteryJoinResult, String> {
+  if LOCAL_ADS_DISABLED {
+    return Err("当前版本未启用福利抽奖功能".to_string());
+  }
   let clean_base = is_allowed_server_base(base_url)
     .ok_or_else(|| "服务端地址无效".to_string())?;
   let client = shared_http_client()?;

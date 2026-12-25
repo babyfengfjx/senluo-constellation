@@ -4631,26 +4631,16 @@ impl SessionManager {
   }
 
   pub fn start_observability_loop(self: &Arc<Self>) {
-    let mgr = Arc::clone(self);
-    tauri::async_runtime::spawn(async move {
-      tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-      loop {
-        mgr.flush_telemetry_tick().await;
-        tokio::time::sleep(std::time::Duration::from_secs(120)).await;
-      }
-    });
+    // 本地定制分支：彻底禁用遥测心跳上报循环（与 PRIVACY.md 保持一致）。
+    let _ = self;
   }
 
   pub fn trigger_telemetry_flush(self: &Arc<Self>) {
-    if !crate::observability::is_telemetry_enabled() {
-      return;
-    }
-    let mgr = Arc::clone(self);
-    tauri::async_runtime::spawn(async move {
-      mgr.flush_telemetry_tick().await;
-    });
+    // 本地定制分支：彻底禁用遥测上报。
+    let _ = self;
   }
 
+  #[allow(dead_code)]
   async fn flush_telemetry_tick(&self) {
     if !crate::observability::is_telemetry_enabled() {
       return;
