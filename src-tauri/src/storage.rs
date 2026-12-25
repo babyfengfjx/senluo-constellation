@@ -3852,7 +3852,7 @@ fn validate_legacy_counts(raw: &Value, store: &AccountsStoreFile) -> Result<(), 
 
 pub fn load_or_migrate_store(path: &Path) -> LoadedAccountsStore {
   let (mut storage, mut store, mut startup_notice) = AccountStorage::open(path);
-  let mut need_save = crate::self_hosted_sync::migrate_legacy_official_server_urls(&mut store);
+  let mut need_save = false;
   if store.settings.telemetry_consent_version < CURRENT_TELEMETRY_CONSENT_VERSION {
     store.settings.telemetry_enabled = false;
     store.settings.telemetry_consent_version = CURRENT_TELEMETRY_CONSENT_VERSION;
