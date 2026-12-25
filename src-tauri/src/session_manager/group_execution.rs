@@ -3824,7 +3824,7 @@ impl SessionManager {
       else {
         return;
       };
-      let max_rounds = locked.store.group_chats[group_index].max_relay_hops.clamp(1, 3);
+      let max_rounds = locked.store.group_chats[group_index].max_relay_hops.clamp(1, 8);
       let commander_alias = Self::resolve_member_alias_locked(&locked, &commander_key)
         .unwrap_or_else(|| "指挥官".to_string());
       let workers = Self::commander_workers(&locked, group_index, &commander_key);

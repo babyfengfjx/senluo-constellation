@@ -2358,9 +2358,19 @@ const PROVIDER_LOGOS: Record<string, ProviderLogoSpec> = {
   xiaodou: { src: "/logos/xiaodou.png", fullBleed: true },
   dot: { src: "/logos/dot.png", fullBleed: false },
   gemini: { src: "/logos/gemini.svg", fullBleed: true },
+  today: { src: "/logos/today.svg", fullBleed: true },
+  workbuddy: { src: "/logos/workbuddy.svg", fullBleed: true },
+  qwenwork: { src: "/logos/qwenwork.svg", fullBleed: true },
+  deepseek: { src: "/logos/deepseek.svg", fullBleed: true },
+  kimi: { src: "/logos/kimi.svg", fullBleed: true },
 };
 
 const UNSUPPORTED_BUILTIN_PROVIDER_IDS = new Set(["grok", "instinct", "gemini"]);
+const LOCAL_HIDDEN_BUILTIN_PROVIDER_IDS = new Set(["instinct", "grok", "dot"]);
+
+function isHiddenBuiltinProviderId(providerId?: string | null): boolean {
+  return Boolean(providerId && LOCAL_HIDDEN_BUILTIN_PROVIDER_IDS.has(providerId));
+}
 
 function isUnsupportedProvider(provider?: ProviderInfo | null): boolean {
   if (!provider) return false;
@@ -7326,7 +7336,9 @@ function renderDesktopPaneToggleGroup(): string {
 
 function renderDesktopQuickMenu(state: ManagerSnapshot): string {
   if (!desktopQuickMenuOpen) return "";
-  const enabledProviders = state.providers.filter((p) => p.enabled);
+  const enabledProviders = state.providers.filter(
+    (p) => p.enabled && !isHiddenBuiltinProviderId(p.id)
+  );
   return `
     <div id="desktop-quick-backdrop" class="wx-plus-backdrop"></div>
     <div class="wx-plus-menu" role="menu">
@@ -7439,7 +7451,7 @@ function buildAllChatPlatformFilterPills(state: ManagerSnapshot): ChatFilterPill
 function buildChatPlatformFilterPills(state: ManagerSnapshot): ChatFilterPill[] {
   const hiddenSet = new Set(chatFilterPrefs.hidden);
   return buildAllChatPlatformFilterPills(state).filter(
-    (p) => p.id === "all" || !hiddenSet.has(p.id)
+    (p) => p.id === "all" || (!hiddenSet.has(p.id) && !isHiddenBuiltinProviderId(p.id))
   );
 }
 
@@ -8079,7 +8091,9 @@ function renderDesktopContactsTab(
   query: string
 ): string {
   const q = query.trim().toLowerCase();
-  const enabledProviders = state.providers.filter((p) => p.enabled);
+  const enabledProviders = state.providers.filter(
+    (p) => p.enabled && !isHiddenBuiltinProviderId(p.id)
+  );
   const canReorder =
     modal.kind === "none" && state.conflicts.length === 0 && !busy;
 
@@ -9893,19 +9907,30 @@ function processMuseCutoutAvatarAsync(rawUrl: string): void {
 function resolveAccountAvatarUrl(
   acc?: { providerId?: string; avatarUrl?: string | null } | null
 ): string | undefined {
-  if (acc?.avatarUrl) {
-    if (
-      acc.providerId === "muse" &&
-      acc.avatarUrl.startsWith("data:image/") &&
-      !isApngDataUrl(acc.avatarUrl)
-    ) {
-      const cached = cutoutAvatarCache.get(acc.avatarUrl);
-      if (cached) return cached;
-      processMuseCutoutAvatarAsync(acc.avatarUrl);
+  const rawAv = acc?.avatarUrl?.trim();
+  if (rawAv) {
+    // Tauri CSP img-src 禁止直接加载外部 http(s):// 图片，过滤掉外链头像以避免聊天区裂图。
+    const low = rawAv.toLowerCase();
+    const isLocalOrData =
+      low.startsWith("data:image/") ||
+      low.startsWith("blob:") ||
+      low.startsWith("/logos/");
+    if (isLocalOrData) {
+      if (
+        acc?.providerId === "muse" &&
+        low.startsWith("data:image/") &&
+        !isApngDataUrl(rawAv)
+      ) {
+        const cached = cutoutAvatarCache.get(rawAv);
+        if (cached) return cached;
+        processMuseCutoutAvatarAsync(rawAv);
+      }
+      return rawAv;
     }
-    return acc.avatarUrl;
   }
-  if (acc?.providerId === "dot") return "/logos/dot.png";
+  if (acc?.providerId && PROVIDER_LOGOS[acc.providerId]) {
+    return PROVIDER_LOGOS[acc.providerId].src;
+  }
   return undefined;
 }
 
@@ -12154,7 +12179,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
               const providerTabsHtml = hasOfficial
                 ? `
             <div class="cloud-provider-tabs">
-              <button class="cloud-provider-tab ${syncModal.cloudMode === "official" ? "active" : ""}" data-cloud-mode="official" type="button" ${busyAny ? "disabled" : ""}>${tHtml("官方云同步")}</button>
+              <button class="cloud-provider-tab ${syncModal.cloudMode === "official" ? "active" : ""}" data-cloud-mode="official" type="button" ${busyAny ? "disabled" : ""}>${tHtml("森罗云同步")}</button>
               <button class="cloud-provider-tab ${syncModal.cloudMode === "webdav" ? "active" : ""}" data-cloud-mode="webdav" type="button" ${busyAny ? "disabled" : ""}>WebDAV</button>
               <button class="cloud-provider-tab ${syncModal.cloudMode === "self_hosted" ? "active" : ""}" data-cloud-mode="self_hosted" type="button" ${busyAny ? "disabled" : ""}>${tHtml("自建同步服务")}</button>
             </div>
@@ -12196,8 +12221,8 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
             <div class="self-hosted-status-card" data-sync-status-card="official">
               <div class="self-hosted-status-head">
                 <div>
-                  <div class="self-hosted-account-label">${tHtml("官方账号：{0}", escapeHtml(officialAcct.username))}</div>
-                  <div class="self-hosted-server-url">${tHtml("官方端到端加密实时同步 · 本地加密上传，服务端仅存密文")}</div>
+                  <div class="self-hosted-account-label">${tHtml("云同步账号：{0}", escapeHtml(officialAcct.username))}</div>
+                  <div class="self-hosted-server-url">${tHtml("森罗自建端到端加密实时同步 · 本地加密上传，服务端仅存密文")}</div>
                 </div>
                 <span class="self-hosted-badge ${badgeClass}" data-sync-badge>${escapeHtml(badgeLabel)}${syncActive ? ` · seq #${seqVal}` : ""}</span>
               </div>
@@ -12221,7 +12246,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
             <div class="sync-section-title">${tHtml("实时同步与端到端加密口令")}</div>
             <label class="sync-relay-toggle">
               <input id="sync-sh-realtime" type="checkbox" ${modal.selfHostedRealtimeEnabled ? "checked" : ""} ${busyAny ? "disabled" : ""} />
-              <span>${tHtml("开启官方实时同步（消息 / 笔记 / 账号 / 加密附件）")}</span>
+              <span>${tHtml("开启云端实时同步（消息 / 笔记 / 账号 / 加密附件）")}</span>
             </label>
             <label class="sync-relay-toggle">
               <input id="sync-webdav-auto-full" type="checkbox" ${modal.webdavAutoIncludeFullConfig ? "checked" : ""} ${busyAny ? "disabled" : ""} />
@@ -12229,7 +12254,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
             </label>
             <div class="sync-inline-row">
               ${renderPwFieldHtml("sync-webdav-sync-pass", t("设置端到端加密口令（至少 4 位，本机加密不传服务端）"), modal.webdavSyncPassDraft, { maxlength: 128, disabled: busyAny })}
-              <button id="sync-webdav-auto-save-btn" class="btn primary" type="button" ${busyAny ? "disabled" : ""}>${modal.webdavAutoSaving ? t("保存中...") : syncActive ? t("保存设置") : t("开启官方同步")}</button>
+              <button id="sync-webdav-auto-save-btn" class="btn primary" type="button" ${busyAny ? "disabled" : ""}>${modal.webdavAutoSaving ? t("保存中...") : syncActive ? t("保存设置") : t("开启云同步")}</button>
             </div>
             ${renderSyncE2eeWarnHtml()}
             ${linkedToOfficial ? renderSyncResetE2eeHtml(modal, busyAny) : ""}
@@ -13027,6 +13052,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
           <button id="modal-diag-preview-btn" class="btn mini-test-btn" type="button" ${saving || modal.diagBusy ? "disabled" : ""}>${modal.diagBusy ? tHtml("生成中...") : tHtml("预览脱敏日志")}</button>
           ${!LOCAL_TELEMETRY_DISABLED && state.officialServerUrl?.trim() ? `<button id="modal-diag-submit-btn" class="btn primary mini-test-btn" type="button" ${saving || modal.diagBusy ? "disabled" : ""}>${tHtml("一键上报日志")}</button>` : ""}
           <button id="modal-diag-export-btn" class="btn mini-test-btn" type="button" ${saving || modal.diagBusy ? "disabled" : ""}>${tHtml("导出本地日志")}</button>
+          ${!isMobile ? `<button id="modal-diag-open-dir-btn" class="btn mini-test-btn" type="button" ${saving ? "disabled" : ""}>${tHtml("打开日志目录")}</button>` : ""}
         </div>
         ${modal.diagError ? `<div class="update-error-box" style="margin-top:8px;" role="alert">${escapeHtml(tBackend(modal.diagError))}</div>` : ""}
         ${
@@ -13978,7 +14004,14 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
             </div>
           ` : `
           <div class="cookie-import-section">
-            <label class="modal-desc" for="modal-cookie-import-input">${creating ? t("导入 Cookie（可选，支持从 Chrome 等浏览器登录后粘贴）") : t("导入 Cookie（支持从 Chrome 等浏览器登录后粘贴）")}</label>
+            <div class="setting-field-head" style="margin-bottom:6px;gap:6px;flex-wrap:wrap;">
+              <label class="modal-desc" for="modal-cookie-import-input" style="margin:0;">${creating ? t("导入 Cookie（可选）") : t("导入 Cookie")}</label>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                ${!isMobilePlatform(state.platform) ? `<button id="modal-cookie-grab-ext-btn" class="btn mini-test-btn" type="button" ${saving || modal.cookieImporting ? "disabled" : ""}>${tHtml("从浏览器扩展一键抓取")}</button>` : ""}
+                <button id="modal-cookie-load-file-btn" class="btn mini-test-btn" type="button" ${saving || modal.cookieImporting ? "disabled" : ""}>${tHtml("从文件导入")}</button>
+                <input id="modal-cookie-file-input" type="file" accept=".json,.txt,.cookies,text/plain,application/json" style="display:none" />
+              </div>
+            </div>
             <textarea id="modal-cookie-import-input" class="modal-textarea compact-cookie-textarea" rows="3" placeholder="${tHtml("粘贴 Cookie 请求头（a=1; b=2）、Netscape cookies.txt 或浏览器导出的 JSON 数组...")}" ${saving ? "disabled" : ""}>${escapeHtml(modal.cookieDraft ?? "")}</textarea>
             ${creating ? `
               <div class="modal-hint">${tHtml("留空则创建后手动登录；粘贴 Cookie 后点击「创建并打开」将直接导入并登录。")}</div>
@@ -16235,7 +16268,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                 }
               </div>
               <div class="account-banner-sub">
-                ${escapeHtml(acct?.isOfficial ? t("官方服务") : acct?.serverUrl || "")}
+                ${escapeHtml(acct?.isOfficial ? t("森罗云服务") : acct?.serverUrl || "")}
                 ${showProUi && expLabel ? ` · ${tHtml("到期：{0}", expLabel)}` : ""}
               </div>
             </div>
@@ -16444,7 +16477,9 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
     const saving = Boolean(gm.saving);
     const provFilter = gm.providerFilter || "all";
     const statusFilter = gm.statusFilter || "all";
-    const enabledProviders = state.providers.filter((p) => p.enabled);
+    const enabledProviders = state.providers.filter(
+    (p) => p.enabled && !isHiddenBuiltinProviderId(p.id)
+  );
     const provMap = new Map(state.providers.map((p) => [p.id, p]));
     const scopedAccounts =
       provFilter === "all"
@@ -16923,7 +16958,9 @@ function renderConflictsHtml(state: ManagerSnapshot): string {
 
 function renderMobileQuickMenu(state: ManagerSnapshot): string {
   if (!mobileQuickMenuOpen) return "";
-  const enabledProviders = state.providers.filter((p) => p.enabled);
+  const enabledProviders = state.providers.filter(
+    (p) => p.enabled && !isHiddenBuiltinProviderId(p.id)
+  );
   return `
     <div id="mobile-quick-backdrop" class="mobile-quick-backdrop"></div>
     <div class="mobile-quick-menu" role="menu">
@@ -17321,7 +17358,9 @@ function renderMobileContactsTab(state: ManagerSnapshot): string {
   const conflictsHtml = renderConflictsHtml(state);
   const query = mobileContactQuery.trim().toLowerCase();
   const forceExpand = query.length > 0;
-  const enabledProviders = state.providers.filter((p) => p.enabled);
+  const enabledProviders = state.providers.filter(
+    (p) => p.enabled && !isHiddenBuiltinProviderId(p.id)
+  );
 
   const filteredGroups = query
     ? state.groupChats.filter((g) => g.name.toLowerCase().includes(query))
@@ -17637,7 +17676,7 @@ function renderMobileMeTab(state: ManagerSnapshot): string {
                 <div class="me-profile-sub">${
                   showProUi && isPro && expLabel
                     ? tHtml("Pro 到期：{0} · {1} 个 AI 账号", expLabel, state.accounts.length)
-                    : tHtml("{0} · {1} 个账号 · {2} 个群聊", acct?.isOfficial ? t("官方服务") : t("自建服务"), state.accounts.length, state.groupChats.length)
+                    : tHtml("{0} · {1} 个账号 · {2} 个群聊", acct?.isOfficial ? t("森罗云服务") : t("自建服务"), state.accounts.length, state.groupChats.length)
                 }</div>
               </div>
               <span class="me-cell-arrow">›</span>
@@ -19487,9 +19526,14 @@ function memberProviderTag(providerId: string): string {
   if (providerId === "muse") return "Muse";
   if (providerId === "hark") return "Hark";
   if (providerId === "cue") return "Cue";
-  if (providerId === "xiaodou") return t("小豆");
+  if (providerId === "xiaodou") return "小豆";
   if (providerId === "dot") return "Dot";
   if (providerId === "gemini") return "Gemini";
+  if (providerId === "today") return "Today";
+  if (providerId === "workbuddy") return "WorkBuddy";
+  if (providerId === "qwenwork") return "千问办公";
+  if (providerId === "deepseek") return "DeepSeek";
+  if (providerId === "kimi") return "Kimi";
   if (providerId === "api") return "API";
   if (providerId === "cli") return "CLI";
   return providerId;
@@ -20190,7 +20234,7 @@ function renderGroupRoundStatusBarHtml(state: ManagerSnapshot, group: GroupChatR
         cls = "warn";
         badge = t("已拦截空转");
       }
-      return `<span class="group-round-chip ${cls}"><span class="group-round-name">${escapeHtml(name)}</span><span class="group-round-badge">${escapeHtml(badge)}</span></span>`;
+      return `<button class="group-round-chip ${cls}" data-jump-group-msg-id="${escapeHtml(m.id)}" title="${escapeHtml(t("点击定位到 {0} 的回复", name))}" type="button"><span class="group-round-name">${escapeHtml(name)}</span><span class="group-round-badge">${escapeHtml(badge)}</span></button>`;
     })
     .join("");
   const quickStop = renderGroupStopButtonHtml(group, true);
@@ -30620,6 +30664,17 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     }
   });
 
+  document.querySelector("#modal-diag-open-dir-btn")?.addEventListener("click", async () => {
+    try {
+      await invoke<string>("open_diagnostic_log_dir");
+    } catch (err) {
+      if (modal.kind === "settings") {
+        modal.diagError = String(err);
+        render();
+      }
+    }
+  });
+
   document.querySelector("#modal-diag-copy-id-btn")?.addEventListener("click", async () => {
     if (modal.kind !== "settings" || !modal.diagResult?.reportId) return;
     try {
@@ -31238,6 +31293,66 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     }
   });
 
+  document.querySelector("#modal-cookie-grab-ext-btn")?.addEventListener("click", async () => {
+    const currentModal = modal;
+    if ((currentModal.kind !== "add" && currentModal.kind !== "rename") || currentModal.saving || currentModal.cookieImporting) {
+      return;
+    }
+    const targetProviderId =
+      currentModal.kind === "add" ? currentModal.providerId : currentModal.account.providerId;
+    currentModal.error = undefined;
+    currentModal.cookieImporting = true;
+    render();
+    try {
+      const jsonStr = await invoke<string>("fetch_cookies_from_browser_extension", {
+        providerId: targetProviderId,
+      });
+      if (modal === currentModal) {
+        currentModal.cookieDraft = jsonStr;
+        if (snapshot) {
+          snapshot.notice = t("已从浏览器扩展抓取到当前平台 Cookie，点击下方按钮即可导入登录");
+        }
+      }
+    } catch (err) {
+      if (modal === currentModal) {
+        currentModal.error = String(err);
+      }
+    } finally {
+      currentModal.cookieImporting = false;
+      if (modal === currentModal) {
+        render();
+      }
+    }
+  });
+
+  document.querySelector("#modal-cookie-load-file-btn")?.addEventListener("click", () => {
+    document.querySelector<HTMLInputElement>("#modal-cookie-file-input")?.click();
+  });
+
+  document.querySelector<HTMLInputElement>("#modal-cookie-file-input")?.addEventListener("change", async (ev) => {
+    const input = ev.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = "";
+    if (!file) return;
+    if (modal.kind !== "add" && modal.kind !== "rename") return;
+    try {
+      const txt = await file.text();
+      if (!txt.trim()) {
+        modal.error = t("所选 Cookie 文件内容为空");
+      } else {
+        modal.cookieDraft = txt.trim();
+        modal.error = undefined;
+        if (snapshot) {
+          snapshot.notice = t("已载入 Cookie 文件：{0}", file.name);
+        }
+      }
+      render();
+    } catch (err) {
+      modal.error = String(err);
+      render();
+    }
+  });
+
   document.querySelector<HTMLTextAreaElement>("#modal-cookie-import-input")?.addEventListener("input", (ev) => {
     if (modal.kind === "add" || modal.kind === "rename") {
       modal.cookieDraft = (ev.currentTarget as HTMLTextAreaElement).value;
@@ -31278,6 +31393,19 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     if (imported && modal === currentModal) {
       await setModal({ kind: "none" });
     }
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-jump-group-msg-id]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const mid = btn.dataset.jumpGroupMsgId;
+      if (!mid) return;
+      const targetEl = document.querySelector<HTMLElement>(`.group-msg[data-msg-id="${CSS.escape(mid)}"]`);
+      if (targetEl) {
+        targetEl.scrollIntoView({ behavior: "smooth", block: "center" });
+        targetEl.classList.add("is-jump-highlight");
+        window.setTimeout(() => targetEl.classList.remove("is-jump-highlight"), 1400);
+      }
+    });
   });
 
   document.querySelectorAll<HTMLButtonElement>("[data-toggle-group-member]").forEach((btn) => {
@@ -36142,6 +36270,22 @@ async function bootstrap(): Promise<void> {
       void refreshWelfareData(false, true);
     }
   });
+  window.addEventListener("error", (ev) => {
+    const msg = ev.message || String(ev.error || "unknown window error");
+    void invoke("record_client_diagnostic_log", {
+      level: "ERROR",
+      category: "ui.error",
+      message: `${msg} @ ${ev.filename || ""}:${ev.lineno || 0}`,
+    }).catch(() => {});
+  });
+  window.addEventListener("unhandledrejection", (ev) => {
+    const reason = ev.reason instanceof Error ? `${ev.reason.name}: ${ev.reason.message}` : String(ev.reason || "unhandled rejection");
+    void invoke("record_client_diagnostic_log", {
+      level: "ERROR",
+      category: "ui.rejection",
+      message: reason.slice(0, 400),
+    }).catch(() => {});
+  });
   window.addEventListener("blur", () => {
     hideQuotaHoverPopover();
   });
@@ -36153,14 +36297,21 @@ async function bootstrap(): Promise<void> {
     (ev) => {
       const target = ev.target;
       if (!(target instanceof HTMLImageElement)) return;
+      const src = target.getAttribute("src") || "";
       if (
         !target.classList.contains("wx-avatar-img") &&
-        !target.classList.contains("avatar-photo")
+        !target.classList.contains("avatar-photo") &&
+        !target.classList.contains("cue-direct-avatar") &&
+        !target.classList.contains("cue-stage-avatar-img")
       ) {
         return;
       }
-      const src = target.getAttribute("src") || "";
       if (src.startsWith("/logos/")) return;
+      void invoke("record_client_diagnostic_log", {
+        level: "WARN",
+        category: "ui.img",
+        message: `avatar image failed to load class=${target.className} src=${src.slice(0, 120)}`,
+      }).catch(() => {});
       const fallbackText = (target.dataset.avatarFallback || "#").trim() || "#";
       const parent = target.parentElement;
       if (!parent) return;

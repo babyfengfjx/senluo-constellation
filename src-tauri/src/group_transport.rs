@@ -493,7 +493,7 @@ where
     .http1_only()
     .tcp_nodelay(true)
     .connect_timeout(Duration::from_secs(15))
-    .timeout(Duration::from_secs(120))
+    .timeout(Duration::from_secs(600))
     .build()
     .map_err(|e| format!("初始化 API HTTP 客户端失败: {e}"))?;
 
@@ -535,7 +535,7 @@ where
         .tcp_nodelay(true)
         .pool_max_idle_per_host(0)
         .connect_timeout(Duration::from_secs(15))
-        .timeout(Duration::from_secs(120))
+        .timeout(Duration::from_secs(600))
         .build()
         .map_err(|e| format!("初始化 HTTP/1.1 API 客户端失败: {e}"))?;
       build_req(&fresh_cli)
@@ -599,11 +599,42 @@ where
     .checked_sub(Duration::from_secs(1))
     .unwrap_or_else(Instant::now);
 
-  while let Some(chunk) = resp
-    .chunk()
-    .await
-    .map_err(|e| format!("流式读取 API 响应中断: {e}"))?
-  {
+  loop {
+    let chunk_res = match tokio::time::timeout(Duration::from_secs(60), resp.chunk()).await {
+      Ok(Ok(Some(chunk))) => Some(chunk),
+      Ok(Ok(None)) => None,
+      Ok(Err(e)) => {
+        if accumulated.trim().chars().count() >= 20 {
+          crate::observability::log_event(
+            "WARN",
+            "group.api",
+            &format!("stream interrupted after {} chars: {e}", accumulated.chars().count()),
+          );
+          return Ok(format!(
+            "{}\n\n（流式响应中途断开，已保留已生成内容）",
+            accumulated.trim()
+          ));
+        }
+        return Err(format!("流式读取 API 响应中断: {e}"));
+      }
+      Err(_) => {
+        if accumulated.trim().chars().count() >= 20 {
+          crate::observability::log_event(
+            "WARN",
+            "group.api",
+            &format!("stream idle timeout after {} chars", accumulated.chars().count()),
+          );
+          return Ok(format!(
+            "{}\n\n（流式响应空闲超时，已保留已生成内容）",
+            accumulated.trim()
+          ));
+        }
+        return Err("流式读取 API 响应超时（超过 60 秒无新数据）".to_string());
+      }
+    };
+    let Some(chunk) = chunk_res else {
+      break;
+    };
     if raw_fallback.len() < 16384 {
       let take = (16384 - raw_fallback.len()).min(chunk.len());
       raw_fallback.extend_from_slice(&chunk[..take]);
@@ -750,7 +781,7 @@ where
     .http1_only()
     .tcp_nodelay(true)
     .connect_timeout(Duration::from_secs(15))
-    .timeout(Duration::from_secs(120))
+    .timeout(Duration::from_secs(600))
     .build()
     .map_err(|e| format!("初始化 API HTTP 客户端失败: {e}"))?;
 

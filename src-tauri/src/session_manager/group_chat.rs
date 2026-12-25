@@ -160,6 +160,18 @@ impl SessionManager {
       "小豆"
     } else if provider_id.is_dot() {
       "Dot"
+    } else if provider_id.is_gemini() {
+      "Gemini"
+    } else if provider_id.as_str() == "today" {
+      "Today"
+    } else if provider_id.as_str() == "workbuddy" {
+      "WorkBuddy"
+    } else if provider_id.as_str() == "qwenwork" {
+      "千问办公"
+    } else if provider_id.as_str() == "deepseek" {
+      "DeepSeek"
+    } else if provider_id.as_str() == "kimi" {
+      "Kimi"
     } else if provider_id.is_api() {
       "API"
     } else if provider_id.is_cli() {
@@ -3168,7 +3180,7 @@ impl SessionManager {
           }
           let final_text = reply.text.trim().to_string();
           if final_text.is_empty() && !has_media {
-            return Err("Muse 服务端暂未生成可同步的回复内容".to_string());
+            return Err("服务端暂未生成可同步的回复内容".to_string());
           }
           self
             .update_group_message_state(
@@ -3961,7 +3973,13 @@ impl SessionManager {
       }
       out_lines.push(line.to_string());
     }
-    out_lines.join("\n").chars().take(3000).collect()
+    let joined = out_lines.join("\n");
+    let total = joined.chars().count();
+    if total > 6000 {
+      joined.chars().skip(total - 6000).collect()
+    } else {
+      joined
+    }
   }
 
   #[cfg_attr(not(desktop), allow(dead_code))]
@@ -4091,7 +4109,13 @@ impl SessionManager {
       }
       out_lines.push(line.to_string());
     }
-    out_lines.join("\n").chars().take(3000).collect()
+    let joined = out_lines.join("\n");
+    let total = joined.chars().count();
+    if total > 6000 {
+      joined.chars().skip(total - 6000).collect()
+    } else {
+      joined
+    }
   }
 
   pub(super) async fn record_group_context_delivery(
@@ -4546,7 +4570,13 @@ impl SessionManager {
       return Some((system_section, user_section, full_prompt, fingerprint, context_ids));
     }
 
-    let include_general_history = quoted_block.is_none() && (group.cross_member_context || stage_clean.is_some());
+    let is_stateless_external = member_key.provider_id.is_external();
+    let include_general_history = quoted_block.is_none()
+      && (group.cross_member_context || stage_clean.is_some() || is_stateless_external);
+    let own_only_history = !group.cross_member_context && stage_clean.is_none() && is_stateless_external;
+    let max_history_items = if is_stateless_external { 12usize } else { 6usize };
+    let user_snip_limit = if is_stateless_external { 600usize } else { 200usize };
+    let assistant_snip_limit = if is_stateless_external { 1200usize } else { 400usize };
     let history_lines = if include_general_history {
       group.messages[..cutoff]
         .iter()
@@ -4558,18 +4588,19 @@ impl SessionManager {
             && (stage_clean.is_some() || !was_delivered(m))
             && m.status == GroupReplyStatus::Done
             && !m.content.trim().is_empty()
+            && (!own_only_history || m.role == "user" || m.sender.as_ref() == Some(member_key))
         })
         .filter_map(|m| {
           if m.role == "user" {
             let q = Self::strip_routing_mentions(&m.content, &member_pairs);
-            let snip: String = q.trim().chars().take(200).collect();
+            let snip: String = q.trim().chars().take(user_snip_limit).collect();
             if snip.is_empty() {
               None
             } else {
               Some((&m.id, format!("- 提问: {snip}")))
             }
           } else {
-            let snip = Self::sanitize_history_assistant_text_with_limit(&m.content, 400)?;
+            let snip = Self::sanitize_history_assistant_text_with_limit(&m.content, assistant_snip_limit)?;
             let raw_speaker = m
               .sender
               .as_ref()
@@ -4579,7 +4610,7 @@ impl SessionManager {
             Some((&m.id, format!("- {label}: {snip}")))
           }
         })
-        .take(6)
+        .take(max_history_items)
         .collect::<Vec<_>>()
         .into_iter()
         .rev()
@@ -4703,7 +4734,7 @@ impl SessionManager {
       }
     }
 
-    if is_a2a_active {
+    if is_a2a_active && !is_hark {
       let other_names = group
         .members
         .iter()

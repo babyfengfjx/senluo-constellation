@@ -1012,6 +1012,10 @@ async function handleServerMessage(msg) {
     void handleGeminiBridgeRpc(msg);
     return;
   }
+  if (type === "export_site_cookies") {
+    void handleExportSiteCookiesRpc(msg);
+    return;
+  }
 
   if (type === "request_snapshot") {
     const requestId = msg.requestId;
@@ -1760,6 +1764,60 @@ async function handleGeminiBridgeRpc(msg) {
         error: String(err?.message || err),
       });
     }
+  }
+}
+
+async function handleExportSiteCookiesRpc(msg) {
+  const requestId = String(msg?.requestId || "");
+  if (!requestId) return;
+  try {
+    if (!chrome.cookies?.getAll) {
+      throw new Error("扩展缺少 cookies 权限，请在 chrome://extensions 中重新加载「森罗星群浏览器伴侣」");
+    }
+    const rawDomains = Array.isArray(msg?.domains) ? msg.domains : [];
+    const domains = [];
+    const seenDom = new Set();
+    for (const d of rawDomains) {
+      const clean = String(d || "").trim().replace(/^\./, "").toLowerCase();
+      if (!clean || clean.length > 128 || !/^[a-z0-9.-]+$/.test(clean) || !clean.includes(".")) {
+        continue;
+      }
+      if (!seenDom.has(clean)) {
+        seenDom.add(clean);
+        domains.push(clean);
+      }
+      if (domains.length >= 30) break;
+    }
+    if (domains.length === 0) {
+      throw new Error("未提供有效的目标站点域名");
+    }
+    const nowSec = Math.floor(Date.now() / 1000);
+    const lists = await Promise.all(
+      domains.map((domain) => chrome.cookies.getAll({ domain }).catch(() => []))
+    );
+    const dedup = new Map();
+    for (const list of lists) {
+      for (const item of list || []) {
+        const norm = normalizeExportedCookie(item);
+        if (!norm.name || !norm.value) continue;
+        if (norm.expirationDate && norm.expirationDate <= nowSec) continue;
+        dedup.set(`${norm.domain}|${norm.path}|${norm.name}`, norm);
+      }
+    }
+    const cookies = Array.from(dedup.values());
+    sendWs({
+      type: "gemini_rpc_result",
+      requestId,
+      ok: true,
+      cookies,
+    });
+  } catch (err) {
+    sendWs({
+      type: "gemini_rpc_result",
+      requestId,
+      ok: false,
+      error: String(err?.message || err),
+    });
   }
 }
 

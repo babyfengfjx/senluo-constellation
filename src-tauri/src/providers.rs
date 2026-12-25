@@ -83,7 +83,19 @@ impl ProviderId {
   pub fn is_builtin(&self) -> bool {
     matches!(
       self.as_str(),
-      "muse" | "hark" | "cue" | "xiaodou" | "dot" | "gemini" | "instinct" | "grok"
+      "muse"
+        | "hark"
+        | "cue"
+        | "xiaodou"
+        | "dot"
+        | "gemini"
+        | "instinct"
+        | "grok"
+        | "today"
+        | "workbuddy"
+        | "qwenwork"
+        | "deepseek"
+        | "kimi"
     )
   }
 
@@ -379,6 +391,81 @@ pub fn builtin_provider_specs() -> Vec<ProviderSpec> {
         "content-push.googleapis.com".to_string(),
       ],
     },
+    builtin_web_provider(
+      "today",
+      "Today",
+      "https://today.ai/",
+      &[
+        "today.ai",
+        "today.app",
+        "accounts.google.com",
+        "appleid.apple.com",
+        "idmsa.apple.com",
+        "clerk.accounts.dev",
+        "auth0.com",
+        "github.com",
+      ],
+    ),
+    builtin_web_provider(
+      "workbuddy",
+      "WorkBuddy",
+      "https://www.workbuddy.cn/app",
+      &[
+        "workbuddy.cn",
+        "workbuddy.ai",
+        "tencent.com",
+        "qq.com",
+        "open.weixin.qq.com",
+        "wx.qq.com",
+        "weixin.qq.com",
+        "qcloud.com",
+        "myqcloud.com",
+        "gtimg.cn",
+      ],
+    ),
+    builtin_web_provider(
+      "qwenwork",
+      "千问办公",
+      "https://qwenwork.cn/app",
+      &[
+        "qwenwork.cn",
+        "qianwen.com",
+        "qwen.ai",
+        "aliyun.com",
+        "alibabagroup.com",
+        "alibaba.com",
+        "alicdn.com",
+        "taobao.com",
+        "dingtalk.com",
+        "alipay.com",
+      ],
+    ),
+    builtin_web_provider(
+      "deepseek",
+      "DeepSeek",
+      "https://chat.deepseek.com/",
+      &[
+        "deepseek.com",
+        "accounts.google.com",
+        "open.weixin.qq.com",
+        "wx.qq.com",
+        "appleid.apple.com",
+        "idmsa.apple.com",
+      ],
+    ),
+    builtin_web_provider(
+      "kimi",
+      "Kimi",
+      "https://kimi.moonshot.cn/",
+      &[
+        "moonshot.cn",
+        "kimi.com",
+        "kimi.ai",
+        "open.weixin.qq.com",
+        "wx.qq.com",
+        "accounts.google.com",
+      ],
+    ),
   ]
 }
 

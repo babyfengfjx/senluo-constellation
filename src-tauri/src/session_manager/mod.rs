@@ -4635,6 +4635,193 @@ impl SessionManager {
     let _ = self;
   }
 
+  /// 低频临期 Cookie 保活循环：
+  /// 启动 90 秒后首次检查，之后每 6 小时仅在内存中扫描一次剩余有效期，
+  /// 仅当已登录账号剩余 <= 10 天（例如 90 天 Cookie 走到第 80 天）且 24 小时内未保活过时，
+  /// 才走该账号独立代理静默发一次轻量级保活请求，避免高频打点触发风控。
+  pub fn start_cookie_keepalive_loop(self: &Arc<Self>, app: AppHandle) {
+    let mgr = Arc::clone(self);
+    tauri::async_runtime::spawn(async move {
+      tokio::time::sleep(std::time::Duration::from_secs(90)).await;
+      loop {
+        mgr.run_cookie_keepalive_tick(&app).await;
+        tokio::time::sleep(std::time::Duration::from_secs(6 * 3600)).await;
+      }
+    });
+  }
+
+  async fn run_cookie_keepalive_tick(self: &Arc<Self>, app: &AppHandle) {
+    const KEEPALIVE_THRESHOLD_MS: u64 = 10 * 86_400_000;
+    const WARN_THRESHOLD_MS: u64 = 3 * 86_400_000;
+    const MIN_ATTEMPT_INTERVAL_MS: u64 = 24 * 3_600_000;
+
+    static LAST_ATTEMPTS: std::sync::OnceLock<std::sync::Mutex<HashMap<AccountKey, u64>>> =
+      std::sync::OnceLock::new();
+    let attempts_map = LAST_ATTEMPTS.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+    let now = now_ms();
+
+    let targets: Vec<(AccountKey, String, Option<Url>, u64)> = {
+      let locked = self.inner.lock().await;
+      locked
+        .store
+        .accounts
+        .iter()
+        .filter(|a| {
+          !a.provider_id.is_external()
+            && !a.provider_id.is_gemini()
+            && !a.provider_id.is_dot()
+            && a.auth_state == AuthState::Authenticated
+        })
+        .filter_map(|a| {
+          let exp = a.cookie_expires_at_ms?;
+          if exp <= now || exp.saturating_sub(now) > KEEPALIVE_THRESHOLD_MS {
+            return None;
+          }
+          let key = AccountKey {
+            provider_id: a.provider_id.clone(),
+            uuid: a.uuid.clone(),
+          };
+          if locked.store.pending_cleanup.contains(&key) {
+            return None;
+          }
+          let recently_tried = attempts_map
+            .lock()
+            .ok()
+            .and_then(|m| m.get(&key).copied())
+            .is_some_and(|last| now.saturating_sub(last) < MIN_ATTEMPT_INTERVAL_MS);
+          if recently_tried {
+            return None;
+          }
+          let proxy = Self::resolve_account_effective_proxy(&locked.store, a)
+            .ok()
+            .flatten();
+          Some((key, a.alias.clone(), proxy, exp))
+        })
+        .collect()
+    };
+
+    for (key, alias, proxy_url, old_exp_ms) in targets {
+      if let Ok(mut map) = attempts_map.lock() {
+        map.insert(key.clone(), now_ms());
+      }
+      let Some(spec) = resolve_provider(&key.provider_id) else {
+        continue;
+      };
+      let Ok(cookie_header) = self.read_protocol_cookie_header_for_key(app, &key).await else {
+        continue;
+      };
+      if cookie_header.trim().is_empty() {
+        continue;
+      }
+      let Ok(client) = crate::protocol_client::build_protocol_http_client(proxy_url.as_ref(), 20) else {
+        continue;
+      };
+      let resp = match client
+        .get(&spec.info.entry_url)
+        .header(reqwest::header::COOKIE, cookie_header.trim())
+        .header(reqwest::header::USER_AGENT, crate::protocol_client::CHROME_UA)
+        .send()
+        .await
+      {
+        Ok(r) => r,
+        Err(err) => {
+          crate::observability::log_event(
+            "WARN",
+            "cookie.keepalive",
+            &format!("provider={} alias={} request failed: {err}", key.provider_id.as_str(), alias),
+          );
+          continue;
+        }
+      };
+
+      let set_cookies: Vec<String> = resp
+        .headers()
+        .get_all(reqwest::header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .map(|s| format!("Set-Cookie: {s}"))
+        .collect();
+      let mut extended_exp_ms: Option<u64> = None;
+      if !set_cookies.is_empty() {
+        let default_host = Url::parse(&spec.info.entry_url)
+          .ok()
+          .and_then(|u| u.host_str().map(ToString::to_string))
+          .unwrap_or_default();
+        let raw_block = set_cookies.join("\n");
+        let now_secs = (now_ms() / 1000) as i64;
+        if let Ok(specs) = platform::parse_imported_cookies(
+          &raw_block,
+          &default_host,
+          &spec.cookie_hosts(),
+          now_secs,
+        ) {
+          let max_secs = specs
+            .iter()
+            .filter_map(|s| s.max_age_secs)
+            .filter(|&secs| secs > 0)
+            .max();
+          if let Some(secs) = max_secs {
+            let candidate = now_ms().saturating_add((secs as u64).saturating_mul(1000));
+            if candidate > old_exp_ms {
+              extended_exp_ms = Some(candidate);
+            }
+          }
+        }
+      }
+
+      if let Some(new_exp) = extended_exp_ms {
+        let snap = {
+          let mut locked = self.inner.lock().await;
+          if let Some(acc) = locked
+            .store
+            .accounts
+            .iter_mut()
+            .find(|a| a.provider_id == key.provider_id && a.uuid == key.uuid)
+          {
+            acc.cookie_expires_at_ms = Some(new_exp);
+            let _ = locked.persist_metadata();
+          }
+          Self::snapshot_from_locked(&locked)
+        };
+        self.emit_snapshot(app, &snap);
+        crate::observability::log_event(
+          "INFO",
+          "cookie.keepalive",
+          &format!(
+            "provider={} alias={} renewed cookie expiry (status={})",
+            key.provider_id.as_str(),
+            alias,
+            resp.status().as_u16()
+          ),
+        );
+      } else {
+        let remain_ms = old_exp_ms.saturating_sub(now_ms());
+        crate::observability::log_event(
+          "INFO",
+          "cookie.keepalive",
+          &format!(
+            "provider={} alias={} pinged status={} remain_days={}",
+            key.provider_id.as_str(),
+            alias,
+            resp.status().as_u16(),
+            remain_ms / 86_400_000
+          ),
+        );
+        if remain_ms <= WARN_THRESHOLD_MS {
+          let days = (remain_ms / 86_400_000).max(1);
+          let snap = {
+            let mut locked = self.inner.lock().await;
+            locked.notice = Some(format!(
+              "账号「{alias}」登录 Cookie 剩余约 {days} 天，建议抽空打开页面刷新或通过浏览器一键导入续期"
+            ));
+            Self::snapshot_from_locked(&locked)
+          };
+          self.emit_snapshot(app, &snap);
+        }
+      }
+    }
+  }
+
   pub fn trigger_telemetry_flush(self: &Arc<Self>) {
     // 本地定制分支：彻底禁用遥测上报。
     let _ = self;

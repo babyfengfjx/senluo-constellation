@@ -12,9 +12,9 @@ use uuid::Uuid;
 
 const LOG_FILE_NAME: &str = "diagnostics.log";
 const LOG_BACKUP_NAME: &str = "diagnostics.log.1";
-const MAX_LOG_FILE_BYTES: u64 = 512 * 1024;
-const MAX_RING_LINES: usize = 600;
-const MAX_LINE_CHARS: usize = 600;
+const MAX_LOG_FILE_BYTES: u64 = 5 * 1024 * 1024;
+const MAX_RING_LINES: usize = 2500;
+const MAX_LINE_CHARS: usize = 1200;
 const MAX_FEATURE_MAP_KEYS: usize = 128;
 
 static TELEMETRY_ENABLED: AtomicBool = AtomicBool::new(false);
@@ -459,6 +459,10 @@ pub fn get_install_id() -> String {
     .get()
     .map(|s| daily_rotating_telemetry_id(&s.session_salt, now_ms()))
     .unwrap_or_else(|| daily_rotating_telemetry_id("uninitialized", now_ms()))
+}
+
+pub fn log_dir() -> Option<PathBuf> {
+  STATE.get().map(|s| s.app_data_dir.clone())
 }
 
 pub fn set_telemetry_enabled(enabled: bool) {

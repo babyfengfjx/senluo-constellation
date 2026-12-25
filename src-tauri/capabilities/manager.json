@@ -201,6 +201,8 @@
     "allow-account-change-password",
     "allow-account-send-password-reset-code",
     "allow-account-confirm-password-reset",
-    "allow-reset-cloud-e2ee-passphrase"
+    "allow-reset-cloud-e2ee-passphrase",
+    "allow-open-diagnostic-log-dir",
+    "allow-fetch-cookies-from-browser-extension"
   ]
 }

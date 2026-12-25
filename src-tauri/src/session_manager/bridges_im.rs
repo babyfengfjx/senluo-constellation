@@ -398,6 +398,35 @@ impl SessionManager {
   }
 
   #[cfg(desktop)]
+  pub async fn fetch_cookies_from_browser_extension(
+    &self,
+    provider_id: &str,
+  ) -> Result<String, String> {
+    let pid = crate::providers::ProviderId::parse(provider_id)
+      .ok_or_else(|| format!("未知平台标识: {provider_id}"))?;
+    let spec = crate::providers::resolve_provider(&pid)
+      .ok_or_else(|| format!("未找到平台配置: {provider_id}"))?;
+    let mut hosts = spec.cookie_hosts();
+    if let Ok(u) = url::Url::parse(&spec.info.entry_url) {
+      if let Some(h) = u.host_str() {
+        let lower = h.to_ascii_lowercase();
+        if !hosts.iter().any(|x| x.eq_ignore_ascii_case(&lower)) {
+          hosts.insert(0, lower);
+        }
+      }
+    }
+    if hosts.is_empty() {
+      return Err("该平台未配置可抓取的域名".to_string());
+    }
+    crate::observability::log_event(
+      "INFO",
+      "cookie.ext_import",
+      &format!("fetching browser cookies for provider={} hosts={}", pid.as_str(), hosts.len()),
+    );
+    self.browser_bridge.export_site_cookies(&hosts).await
+  }
+
+  #[cfg(desktop)]
   pub async fn get_im_channel_statuses(&self) -> Vec<crate::storage::ImChannelRuntimeStatus> {
     let configs = {
       let locked = self.inner.lock().await;

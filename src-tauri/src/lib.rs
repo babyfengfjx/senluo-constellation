@@ -1710,6 +1710,45 @@ async fn build_diagnostic_preview(
 }
 
 #[tauri::command]
+async fn open_diagnostic_log_dir(webview: tauri::Webview) -> Result<String, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可打开诊断日志目录".to_string());
+  }
+  #[cfg(desktop)]
+  {
+    let dir = observability::log_dir().ok_or_else(|| "日志目录尚未初始化".to_string())?;
+    let log_file = dir.join("diagnostics.log");
+    #[cfg(target_os = "windows")]
+    {
+      let arg = if log_file.is_file() {
+        format!("/select,{}", log_file.display())
+      } else {
+        dir.to_string_lossy().to_string()
+      };
+      if std::process::Command::new("explorer").arg(&arg).spawn().is_err() {
+        open::that_detached(&dir).map_err(|e| format!("打开日志目录失败: {e}"))?;
+      }
+    }
+    #[cfg(target_os = "macos")]
+    {
+      let target = if log_file.is_file() { &log_file } else { &dir };
+      if std::process::Command::new("open").arg("-R").arg(target).spawn().is_err() {
+        open::that_detached(&dir).map_err(|e| format!("打开日志目录失败: {e}"))?;
+      }
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+      open::that_detached(&dir).map_err(|e| format!("打开日志目录失败: {e}"))?;
+    }
+    Ok(dir.to_string_lossy().to_string())
+  }
+  #[cfg(not(desktop))]
+  {
+    Err("打开日志目录仅支持桌面端".to_string())
+  }
+}
+
+#[tauri::command]
 async fn export_diagnostic_bundle(
   app: AppHandle,
   mgr: State<'_, Arc<SessionManager>>,
@@ -2268,6 +2307,26 @@ async fn update_browser_bridge_config(
   {
     let _ = (app, mgr, enabled, port, max_agent_steps, require_approval_for_sensitive, regenerate_token);
     Err("浏览器伴侣仅支持桌面端".to_string())
+  }
+}
+
+#[tauri::command]
+async fn fetch_cookies_from_browser_extension(
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  provider_id: String,
+) -> Result<String, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以从浏览器扩展读取 Cookie".to_string());
+  }
+  #[cfg(desktop)]
+  {
+    mgr.fetch_cookies_from_browser_extension(&provider_id).await
+  }
+  #[cfg(not(desktop))]
+  {
+    let _ = (mgr, provider_id);
+    Err("浏览器伴侣扩展抓取仅支持桌面端".to_string())
   }
 }
 
@@ -4548,6 +4607,7 @@ pub fn run() {
         });
       }
       session_mgr.start_observability_loop();
+      session_mgr.start_cookie_keepalive_loop(app.handle().clone());
       tauri::async_runtime::spawn(async move {
         mgr_for_boot.run_startup_tasks(&app_for_boot).await;
       });
@@ -4740,6 +4800,7 @@ pub fn run() {
       get_browser_bridge_status,
       update_browser_bridge_config,
       open_browser_extension_dir,
+      fetch_cookies_from_browser_extension,
       get_im_channel_statuses,
       save_im_channel,
       delete_im_channel,
@@ -4749,6 +4810,7 @@ pub fn run() {
       record_client_diagnostic_log,
       build_diagnostic_preview,
       export_diagnostic_bundle,
+      open_diagnostic_log_dir,
       submit_diagnostic_report,
     ])
     .build(tauri::generate_context!())

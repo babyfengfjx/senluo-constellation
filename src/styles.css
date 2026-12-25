@@ -5419,6 +5419,20 @@ body,
   border-radius: 999px;
   background: rgba(127, 127, 127, 0.08);
   border: 1px solid var(--border);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.group-round-chip:hover {
+  background: rgba(127, 127, 127, 0.16);
+  border-color: color-mix(in srgb, var(--primary) 45%, var(--border));
+}
+
+.group-msg.is-jump-highlight .group-bubble {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 65%, transparent);
+  transition: box-shadow 0.25s ease;
 }
 
 .group-round-chip.active {

@@ -2345,11 +2345,27 @@ impl XiaodouSseAccumulator {
     } else {
       block_id.trim().to_string()
     };
+    let carried_prefix = if key != "message" && key != "root_blocks" && !self.blocks.contains_key(&key) {
+      self
+        .blocks
+        .get("message")
+        .map(|b| b.content.clone())
+        .filter(|prev| {
+          let n = prev.chars().count();
+          n > 0 && n <= 8 && !text.starts_with(prev.as_str())
+        })
+    } else {
+      None
+    };
     self.drop_synthetic_fallback_buckets(&key);
     if !self.block_order.contains(&key) {
       self.block_order.push(key.clone());
     }
     let entry = self.blocks.entry(key).or_default();
+    if let Some(prefix) = carried_prefix {
+      entry.content = format!("{prefix}{text}");
+      return;
+    }
     if overwrite || entry.content.is_empty() {
       entry.content = text.to_string();
     } else if allow_prefix_replace
@@ -3223,13 +3239,38 @@ pub async fn send_and_stream_reply_with_attachments_in_channel(
       || final_text.contains("正在为您生成")
       || final_text.contains("绘制中")
       || final_text.contains("生成中"));
+  let text_hints_async_followup = collected_media.is_empty()
+    && !final_text.contains('\n')
+    && final_text.chars().count() <= 200
+    && (final_text.contains("查一下")
+      || final_text.contains("帮你查")
+      || final_text.contains("再给你")
+      || final_text.contains("内容补全")
+      || final_text.contains("现在把")
+      || final_text.contains("为你整理")
+      || final_text.contains("正在搜索")
+      || final_text.contains("正在查找")
+      || final_text.contains("稍等"));
   let needs_media_poll =
     collected_media.is_empty() && (acc.saw_media_creation || text_hints_media);
   let is_video_wait = acc.saw_video_creation || final_text.contains("视频");
+  crate::observability::log_event(
+    "INFO",
+    "xiaodou.sse",
+    &format!(
+      "stream_end finished={} errored={} len={} media={} followup={}",
+      acc.finished,
+      stream_errored,
+      final_text.chars().count(),
+      collected_media.len(),
+      text_hints_async_followup
+    ),
+  );
   if (final_text.is_empty() && collected_media.is_empty())
     || stream_errored
     || !acc.finished
     || needs_media_poll
+    || text_hints_async_followup
   {
     if stream_errored {
       if let Ok(fresh) = crate::protocol_client::build_fresh_http1_protocol_client(proxy_url, 120) {
@@ -3240,9 +3281,12 @@ pub async fn send_and_stream_reply_with_attachments_in_channel(
       (24usize, 2500u64)
     } else if needs_media_poll {
       (12usize, 2000u64)
+    } else if text_hints_async_followup {
+      (10usize, 2500u64)
     } else {
       (6usize, 1500u64)
     };
+    let initial_len = final_text.chars().count();
     let mut stale_polls = 0usize;
     for _ in 0..max_attempts {
       tokio::time::sleep(Duration::from_millis(poll_ms)).await;
@@ -3267,6 +3311,8 @@ pub async fn send_and_stream_reply_with_attachments_in_channel(
           }
           let done = if needs_media_poll {
             !collected_media.is_empty()
+          } else if text_hints_async_followup {
+            final_text.chars().count() > initial_len + 40 && stale_polls >= 1
           } else {
             !final_text.is_empty() || !collected_media.is_empty()
           };

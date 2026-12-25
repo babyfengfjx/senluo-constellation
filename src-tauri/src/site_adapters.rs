@@ -255,6 +255,189 @@ pub fn builtin_site_adapters() -> Vec<SiteAdapterConfig> {
       async_agent: true,
     },
     SiteAdapterConfig {
+      id: "deepseek".to_string(),
+      name: "DeepSeek".to_string(),
+      host_patterns: svec(&["chat.deepseek.com", "*.deepseek.com"]),
+      composer_selectors: svec(&[
+        "textarea#chat-input",
+        "textarea[placeholder*=\"DeepSeek\" i]",
+        "textarea",
+      ]),
+      send_button_selectors: svec(&[
+        "div[role=\"button\"][aria-disabled=\"false\"]",
+        "button[aria-label*=\"Send\" i]",
+        "button[aria-label*=\"发送\"]",
+        "button[type=\"submit\"]",
+      ]),
+      stop_button_selectors: svec(&[
+        "button[aria-label*=\"Stop\" i]",
+        "button[aria-label*=\"停止\"]",
+        "[data-testid*=\"stop\" i]",
+      ]),
+      message_list_selectors: svec(&["main", "[role=\"main\"]"]),
+      assistant_message_selectors: svec(&[
+        ".ds-markdown",
+        "[class*=\"ds-markdown\"]",
+        "[data-message-author-role=\"assistant\"]",
+      ]),
+      new_chat_selectors: svec(&[
+        "button[aria-label*=\"新对话\"]",
+        "a[href=\"/\"]",
+      ]),
+      new_chat_url: Some("https://chat.deepseek.com/".to_string()),
+      thread_url_patterns: svec(&["/a/chat/s/"]),
+      transient_status_words: svec(&["思考中", "深度思考中", "搜索中", "联网搜索中", "Thinking"]),
+      chat_api_patterns: svec(&["/api/v0/chat/completion", "/api/v0/chat/"]),
+      prefer_enter_submit: true,
+      async_agent: false,
+    },
+    SiteAdapterConfig {
+      id: "kimi".to_string(),
+      name: "Kimi".to_string(),
+      host_patterns: svec(&["kimi.moonshot.cn", "*.moonshot.cn", "kimi.com", "www.kimi.com"]),
+      composer_selectors: svec(&[
+        "div.chat-input-editor[contenteditable=\"true\"]",
+        "[contenteditable=\"true\"][role=\"textbox\"]",
+        "textarea",
+      ]),
+      send_button_selectors: svec(&[
+        "button[aria-label*=\"发送\"]",
+        "button[aria-label*=\"Send\" i]",
+        "div.send-button-container",
+        "button[type=\"submit\"]",
+      ]),
+      stop_button_selectors: svec(&[
+        "button[aria-label*=\"停止\"]",
+        "button[aria-label*=\"Stop\" i]",
+        "[class*=\"stop\" i]",
+      ]),
+      message_list_selectors: svec(&["main", "[class*=\"chat-content\"]"]),
+      assistant_message_selectors: svec(&[
+        "[class*=\"segment-assistant\"] .markdown",
+        ".markdown-container",
+        "[data-role=\"assistant\"]",
+      ]),
+      new_chat_selectors: svec(&[
+        "button[aria-label*=\"新会话\"]",
+        "button[aria-label*=\"新对话\"]",
+        "a[href=\"/\"]",
+      ]),
+      new_chat_url: Some("https://kimi.moonshot.cn/".to_string()),
+      thread_url_patterns: svec(&["/chat/"]),
+      transient_status_words: svec(&["思考中", "正在搜索", "正在阅读", "正在分析", "搜索中"]),
+      chat_api_patterns: svec(&["/api/chat/", "/completion/stream"]),
+      prefer_enter_submit: true,
+      async_agent: false,
+    },
+    SiteAdapterConfig {
+      id: "today".to_string(),
+      name: "Today".to_string(),
+      host_patterns: svec(&["today.ai", "*.today.ai", "today.app", "*.today.app"]),
+      composer_selectors: svec(&[
+        "textarea",
+        "[contenteditable=\"true\"][role=\"textbox\"]",
+        "[contenteditable=\"true\"]",
+      ]),
+      send_button_selectors: svec(&[
+        "button[type=\"submit\"]",
+        "button[aria-label*=\"Send\" i]",
+        "button[aria-label*=\"发送\"]",
+      ]),
+      stop_button_selectors: svec(&[
+        "button[aria-label*=\"Stop\" i]",
+        "button[aria-label*=\"停止\"]",
+        "[aria-busy=\"true\"]",
+      ]),
+      message_list_selectors: svec(&["main", "[role=\"main\"]"]),
+      assistant_message_selectors: svec(&[
+        "[data-message-author-role=\"assistant\"]",
+        "[data-role=\"assistant\"]",
+        ".prose",
+      ]),
+      new_chat_selectors: svec(&[
+        "button[aria-label*=\"New\" i]",
+        "a[href=\"/\"]",
+      ]),
+      new_chat_url: Some("https://today.ai/".to_string()),
+      thread_url_patterns: svec(&["/chat/", "/c/", "/thread/", "/t/"]),
+      transient_status_words: svec(&["Thinking", "Working", "Searching", "思考中", "处理中"]),
+      chat_api_patterns: svec(&["/api/", "/chat", "/stream", "/messages"]),
+      prefer_enter_submit: true,
+      async_agent: true,
+    },
+    SiteAdapterConfig {
+      id: "workbuddy".to_string(),
+      name: "WorkBuddy".to_string(),
+      host_patterns: svec(&["workbuddy.cn", "*.workbuddy.cn", "workbuddy.ai", "*.workbuddy.ai"]),
+      composer_selectors: svec(&[
+        "textarea",
+        "[contenteditable=\"true\"][role=\"textbox\"]",
+        "[contenteditable=\"true\"]",
+      ]),
+      send_button_selectors: svec(&[
+        "button[type=\"submit\"]",
+        "button[aria-label*=\"发送\"]",
+        "button[aria-label*=\"Send\" i]",
+      ]),
+      stop_button_selectors: svec(&[
+        "button[aria-label*=\"停止\"]",
+        "button[aria-label*=\"Stop\" i]",
+        "[aria-busy=\"true\"]",
+      ]),
+      message_list_selectors: svec(&["main", "[role=\"main\"]"]),
+      assistant_message_selectors: svec(&[
+        "[data-role=\"assistant\"]",
+        "[data-message-author-role=\"assistant\"]",
+        ".markdown-body",
+      ]),
+      new_chat_selectors: svec(&[
+        "button[aria-label*=\"新对话\"]",
+        "button[aria-label*=\"新建\"]",
+      ]),
+      new_chat_url: Some("https://www.workbuddy.cn/app".to_string()),
+      thread_url_patterns: svec(&["/app/", "/task/", "/session/", "/chat/"]),
+      transient_status_words: svec(&["思考中", "执行中", "规划中", "正在处理", "搜索中"]),
+      chat_api_patterns: svec(&["/api/", "/chat", "/stream", "/task"]),
+      prefer_enter_submit: true,
+      async_agent: true,
+    },
+    SiteAdapterConfig {
+      id: "qwenwork".to_string(),
+      name: "千问办公".to_string(),
+      host_patterns: svec(&["qwenwork.cn", "*.qwenwork.cn", "qianwen.com", "*.qianwen.com"]),
+      composer_selectors: svec(&[
+        "textarea",
+        "[contenteditable=\"true\"][role=\"textbox\"]",
+        "[contenteditable=\"true\"]",
+      ]),
+      send_button_selectors: svec(&[
+        "button[type=\"submit\"]",
+        "button[aria-label*=\"发送\"]",
+        "button[aria-label*=\"Send\" i]",
+      ]),
+      stop_button_selectors: svec(&[
+        "button[aria-label*=\"停止\"]",
+        "button[aria-label*=\"Stop\" i]",
+        "[aria-busy=\"true\"]",
+      ]),
+      message_list_selectors: svec(&["main", "[role=\"main\"]"]),
+      assistant_message_selectors: svec(&[
+        "[data-role=\"assistant\"]",
+        "[data-message-author-role=\"assistant\"]",
+        ".markdown-body",
+      ]),
+      new_chat_selectors: svec(&[
+        "button[aria-label*=\"新对话\"]",
+        "button[aria-label*=\"新建\"]",
+      ]),
+      new_chat_url: Some("https://qwenwork.cn/app".to_string()),
+      thread_url_patterns: svec(&["/app/", "/chat/", "/session/", "/task/"]),
+      transient_status_words: svec(&["思考中", "深度思考中", "搜索中", "执行中", "正在生成"]),
+      chat_api_patterns: svec(&["/api/", "/chat", "/stream", "/completion"]),
+      prefer_enter_submit: true,
+      async_agent: true,
+    },
+    SiteAdapterConfig {
       id: "generic".to_string(),
       name: "通用适配兜底".to_string(),
       host_patterns: svec(&["*"]),
@@ -641,10 +824,19 @@ pub const NET_HOOK_INIT_JS: &str = r#"(() => {
       } catch (_) {}
       return false;
     };
+    const rootDomainOf = (host) => {
+      const parts = String(host || '').toLowerCase().split('.').filter(Boolean);
+      if (parts.length <= 2) return parts.join('.');
+      return parts.slice(-2).join('.');
+    };
     const isSameOrApiOrigin = (rawUrl) => {
       try {
         const u = new URL(rawUrl, location.origin);
-        return u.origin === location.origin || u.hostname === 'api.manus.im';
+        if (u.origin === location.origin || u.hostname === 'api.manus.im') return true;
+        const pageRoot = rootDomainOf(location.hostname);
+        const targetRoot = rootDomainOf(u.hostname);
+        if (pageRoot && targetRoot && pageRoot === targetRoot) return true;
+        return false;
       } catch (_) {
         return false;
       }
@@ -667,6 +859,14 @@ pub const NET_HOOK_INIT_JS: &str = r#"(() => {
       if (obj.delta && typeof obj.delta.text === 'string') return obj.delta.text;
       if (obj.type === 'content_block_delta' && obj.delta && typeof obj.delta.text === 'string') return obj.delta.text;
       if (obj.o === 'append' && typeof obj.v === 'string') return obj.v;
+      if (typeof obj.v === 'string' && (!obj.p || String(obj.p).includes('content'))) return obj.v;
+      if (Array.isArray(obj.v)) {
+        const deepSeekParts = obj.v
+          .filter((it) => it && typeof it.v === 'string' && (!it.p || String(it.p).includes('content')))
+          .map((it) => it.v)
+          .join('');
+        if (deepSeekParts) return deepSeekParts;
+      }
       if (obj.message && obj.message.author && obj.message.author.role === 'assistant' && obj.message.content && Array.isArray(obj.message.content.parts)) {
         const joined = obj.message.content.parts.filter((p) => typeof p === 'string').join('');
         if (joined) return '\x00REPLACE:' + joined;

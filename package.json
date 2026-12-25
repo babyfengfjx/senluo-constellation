@@ -1,7 +1,7 @@
 {
   "name": "senluo-constellation",
   "private": true,
-  "version": "0.9.15",
+  "version": "0.9.16",
   "homepage": "https://github.com/babyfengfjx/senluo-constellation",
   "type": "module",
   "scripts": {

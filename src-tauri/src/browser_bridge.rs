@@ -1259,6 +1259,41 @@ impl BrowserBridgeRuntime {
     ))
   }
 
+  pub async fn export_site_cookies(&self, domains: &[String]) -> Result<String, String> {
+    let Some(session) = self.latest_live_session() else {
+      return Err(
+        "未检测到已连接的「森罗星群浏览器伴侣」扩展：请先在「设置 → 扩展与通道」开启本地桥接并加载扩展。"
+          .to_string(),
+      );
+    };
+    let res = session
+      .gemini_rpc(
+        json!({ "type": "export_site_cookies", "domains": domains }),
+        6,
+      )
+      .await?;
+    if !res.ok {
+      return Err(
+        res
+          .error
+          .unwrap_or_else(|| "通过浏览器扩展读取 Cookie 失败".to_string()),
+      );
+    }
+    let Some(cookies_val) = res.cookies else {
+      return Err(
+        "未在浏览器中找到该平台的已登录 Cookie，请先在 Chrome / Edge 中登录该网站。".to_string(),
+      );
+    };
+    let count = cookies_val.as_array().map(|a| a.len()).unwrap_or(0);
+    if count == 0 {
+      return Err(
+        "未在浏览器中找到该平台的已登录 Cookie，请先在 Chrome / Edge 中登录该网站。".to_string(),
+      );
+    }
+    serde_json::to_string_pretty(&cookies_val)
+      .map_err(|e| format!("序列化浏览器 Cookie 失败: {e}"))
+  }
+
   pub fn status(&self) -> BrowserBridgeStatus {
     let cfg = self.config.lock().map(|g| g.clone()).unwrap_or_default();
     let last_error = self.last_error.lock().ok().and_then(|g| g.clone());

@@ -334,6 +334,11 @@ async fn backend_api_json(
     .unwrap_or_else(|| "当前账号暂无 Dot 权限或需要 Plus / Pro 订阅".to_string());
     return ProtocolOutcome::FallbackWebView(msg);
   }
+  if status.as_u16() == 404 && path.starts_with("/tbo") {
+    return ProtocolOutcome::FallbackWebView(
+      "当前账号可能尚未开通 ChatGPT Dot 权限（需 Plus / Pro 订阅，或先在浏览器访问 chatgpt.com/dots 激活）。如需使用普通 ChatGPT，请通过网页平台接入 chatgpt.com。".to_string(),
+    );
+  }
   if !status.is_success() {
     let snip: String = raw.trim().chars().take(180).collect();
     let msg = if snip.is_empty() {
