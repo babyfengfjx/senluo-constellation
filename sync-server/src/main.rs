@@ -1,4 +1,4 @@
-use diehao_sync_server::{build_router, AppState, ServerConfig};
+use senluo_constellation_sync::{build_router, AppState, ServerConfig};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -9,7 +9,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     .unwrap_or_else(|| "0.0.0.0:8787".to_string());
   let config = ServerConfig::from_env();
   eprintln!(
-    "[diehao-sync-server] starting on {} (data_dir={}, allow_register={:?})",
+    "[senluo-constellation-sync] starting on {} (data_dir={}, allow_register={:?})",
     bind_addr,
     config.data_dir.display(),
     config.allow_register

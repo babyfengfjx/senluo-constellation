@@ -391,7 +391,7 @@ pub fn sanitize_diagnostic_text(input: &str) -> String {
 fn daily_rotating_telemetry_id(salt: &str, now_ms: u64) -> String {
   let utc_day = now_ms / 86_400_000;
   let mut hasher = Sha256::new();
-  hasher.update(format!("diehao-telemetry-day-v1:{salt}:{utc_day}").as_bytes());
+  hasher.update(format!("senluo-telemetry-day-v1:{salt}:{utc_day}").as_bytes());
   let digest = hasher.finalize();
   let mut hex = String::with_capacity(32);
   for b in &digest[..16] {

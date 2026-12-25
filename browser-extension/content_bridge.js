@@ -1,5 +1,5 @@
 (() => {
-  if (window.__diehaoBridge) return;
+  if (window.__senluoBridge) return;
 
   const SENSITIVE_AUTOCOMPLETE_RE =
     /\b(current-password|new-password|one-time-code|cc-number|cc-csc|cc-exp)\b/i;
@@ -45,11 +45,11 @@
     const rect = el.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
 
-    const existing = document.getElementById("__diehao_action_highlight");
+    const existing = document.getElementById("__senluo_action_highlight");
     if (existing) existing.remove();
 
     const box = document.createElement("div");
-    box.id = "__diehao_action_highlight";
+    box.id = "__senluo_action_highlight";
     Object.assign(box.style, {
       position: "fixed",
       left: `${Math.max(0, rect.left - 3)}px`,
@@ -389,7 +389,7 @@
     }
   }
 
-  window.__diehaoBridge = {
+  window.__senluoBridge = {
     collectSnapshot,
     performAction,
     setRedaction,

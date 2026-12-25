@@ -497,7 +497,7 @@ impl SessionManager {
           ))
           .await
         } else {
-          let muse_group_title = format!("叠号群聊 · {group_name}");
+          let muse_group_title = format!("森罗星群群聊 · {group_name}");
           let (res, resolved_turl) = Box::pin(self.send_muse_group_protocol_with_tracking(
             &base_key,
             &muse_group_title,
@@ -634,7 +634,7 @@ impl SessionManager {
         switched_from_alias = Some(orig_member_alias.clone());
         switched_to_alias = Some(next_alias);
         let _switch_channel_guard = self.acquire_account_protocol_channel(&active_muse_key).await;
-        let muse_group_title = format!("叠号群聊 · {group_name}");
+        let muse_group_title = format!("森罗星群群聊 · {group_name}");
         let (next_initial, next_resolved_turl) = Box::pin(self.send_muse_group_protocol_with_tracking(
           &active_muse_key,
           &muse_group_title,

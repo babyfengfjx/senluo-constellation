@@ -479,7 +479,7 @@ fn upsert_device_session(
   let clean_name = device_name
     .map(str::trim)
     .filter(|s| !s.is_empty())
-    .unwrap_or("Diehao Client")
+    .unwrap_or("Senluo Client")
     .chars()
     .take(80)
     .collect::<String>();

@@ -1,12 +1,12 @@
 [package]
-name = "multi-agent-account-manager"
+name = "senluo-constellation"
 version = "0.9.15"
 edition = "2021"
 rust-version = "1.85"
-homepage = "https://diehao.ldjx7.qzz.io"
+homepage = "https://github.com/babyfengfjx/senluo-constellation"
 
 [lib]
-name = "multi_agent_account_manager_lib"
+name = "senluo_constellation_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

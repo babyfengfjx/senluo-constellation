@@ -898,7 +898,7 @@ impl SessionManager {
     current_text: &str,
     recent_user_texts: &[&str],
   ) -> bool {
-    if current_text.contains("diehao-workflow") {
+    if current_text.contains("senluo-workflow") {
       return false;
     }
     let mut combined = String::with_capacity(current_text.len() + 256);
@@ -922,17 +922,17 @@ impl SessionManager {
       "节点流",
       "workflow",
       "studio canvas",
-      "diehao studio",
+      "senluo studio",
     ];
     KEYWORDS.iter().any(|kw| lower.contains(kw))
   }
 
   pub(super) fn build_studio_workflow_prompt() -> &'static str {
     concat!(
-      "[叠号创意工作台协议]\n",
-      "你正在「叠号 (Diehao)」客户端中协助用户。当用户要求搭建/创建/设计画布或工作流时，**严禁自己编写 HTML/网页/ZIP 演示文件**，必须直接操作叠号内置的「创意工作台无限画布」：\n",
-      "只需在回复中输出一个 ```diehao-workflow 代码块（合法 JSON），前端会自动渲染「生成到工作台 / 生成并运行」按钮一键落地到用户的叠号画布：\n",
-      "```diehao-workflow\n",
+      "[森罗星群创意工作台协议]\n",
+      "你正在「森罗星群 (Senluo)」客户端中协助用户。当用户要求搭建/创建/设计画布或工作流时，**严禁自己编写 HTML/网页/ZIP 演示文件**，必须直接操作森罗星群内置的「创意工作台无限画布」：\n",
+      "只需在回复中输出一个 ```senluo-workflow 代码块（合法 JSON），前端会自动渲染「生成到工作台 / 生成并运行」按钮一键落地到用户的森罗星群画布：\n",
+      "```senluo-workflow\n",
       "{\"name\":\"工作流名称\",\"nodes\":[{\"key\":\"n1\",\"kind\":\"asset\",\"title\":\"上传参考图片\"},{\"key\":\"n2\",\"kind\":\"ai_video\",\"title\":\"图生视频\",\"prompt\":\"镜头缓慢推进，画面自然生动\",\"duration_secs\":10,\"aspect_ratio\":\"16:9\"},{\"key\":\"n3\",\"kind\":\"export\",\"title\":\"导出\"}],\"edges\":[{\"from\":\"n1\",\"to\":\"n2\"},{\"from\":\"n2\",\"to\":\"n3\"}]}\n",
       "```\n",
       "可用节点 kind：`asset`(上传图片/素材)、`text`(脚本/提示词)、`ai_image`(AI生图，可选 candidate_count/aspect_ratio)、`ai_video`(AI生视频，可选 duration_secs/aspect_ratio)、`llm`(大模型处理)、`export`(导出)。先直接给出可落地的工作流 JSON，无需反复追问。"
@@ -1026,7 +1026,7 @@ impl SessionManager {
         .map(|g| format!("- {} (group_id={}, {}人)", g.name, g.id, g.members.len()))
         .collect();
       let accounts_block = if account_lines.is_empty() {
-        "（暂无其他可用账号，可先调用 diehao_list_accounts 确认）".to_string()
+        "（暂无其他可用账号，可先调用 senluo_list_accounts 确认）".to_string()
       } else {
         account_lines.join("\n")
       };
@@ -1037,11 +1037,11 @@ impl SessionManager {
       };
       Some(format!(
         "[内置大脑跨 AI 调度协议]\n\
-        你是「叠号」的内置大脑调度中枢。仅当用户明确要求你指挥/派发/询问其他 AI 或群聊，或查询账号/群聊/任务状态时，在回复中输出 ```brain_dispatch 代码块（单个 JSON 对象或最多 4 项数组）；普通对话请直接回复，不要输出代码块。\n\
-        可用工具：diehao_list_accounts、diehao_ask_account、diehao_start_task、diehao_get_task、diehao_list_groups、diehao_send_group。\n\
+        你是「森罗星群」的内置大脑调度中枢。仅当用户明确要求你指挥/派发/询问其他 AI 或群聊，或查询账号/群聊/任务状态时，在回复中输出 ```brain_dispatch 代码块（单个 JSON 对象或最多 4 项数组）；普通对话请直接回复，不要输出代码块。\n\
+        可用工具：senluo_list_accounts、senluo_ask_account、senluo_start_task、senluo_get_task、senluo_list_groups、senluo_send_group。\n\
         格式示例：\n\
         ```brain_dispatch\n\
-        {{\"tool\":\"diehao_ask_account\",\"args\":{{\"alias\":\"目标别名\",\"prompt\":\"任务内容\"}}}}\n\
+        {{\"tool\":\"senluo_ask_account\",\"args\":{{\"alias\":\"目标别名\",\"prompt\":\"任务内容\"}}}}\n\
         ```\n\
         严禁递归调用内置大脑自身或当前执行你的账号。\n\
         当前可用 AI：\n{accounts_block}\n\
@@ -1653,7 +1653,7 @@ impl SessionManager {
             }
           }
         }
-        None if act.tool.starts_with("diehao_studio_") => {
+        None if act.tool.starts_with("senluo_studio_") => {
           match crate::extensions::execute_studio_mcp_tool(&app, self, &act.tool, &act.args).await {
             Ok(val) => {
               let text = serde_json::to_string_pretty(&val).unwrap_or_else(|_| val.to_string());
@@ -1743,7 +1743,7 @@ impl SessionManager {
       trace.push_str(&format!("\n\n（已附带 {} 张最新屏幕截图，请结合截图继续）", screenshot_atts.len()));
     }
     if !aborted {
-      trace.push_str("\n\n请根据以上执行结果继续下一步操作（输出 ```diehao-desktop 代码块），或若任务已完成则直接向用户汇报结果（不要再输出代码块）。");
+      trace.push_str("\n\n请根据以上执行结果继续下一步操作（输出 ```senluo-desktop 代码块），或若任务已完成则直接向用户汇报结果（不要再输出代码块）。");
     }
     Some((trace, screenshot_atts, aborted))
   }
@@ -2171,7 +2171,7 @@ impl SessionManager {
     let hint = crate::desktop_tools::build_desktop_control_prompt_with_hosts(local_os, &remote_hosts);
     let hint_json = serde_json::to_string(&hint).unwrap_or_else(|_| "\"\"".to_string());
     let script = format!(
-      "(() => {{ try {{ if (typeof window.__diehaoUpdateHosts === 'function') window.__diehaoUpdateHosts({hosts_json}, {hint_json}); }} catch (_) {{}} }})();"
+      "(() => {{ try {{ if (typeof window.__senluoUpdateHosts === 'function') window.__senluoUpdateHosts({hosts_json}, {hint_json}); }} catch (_) {{}} }})();"
     );
     for (label, wv) in app.webviews() {
       if label == "manager" {
@@ -2200,7 +2200,7 @@ impl SessionManager {
     let actions = parse_desktop_action_json(&raw_json);
     let mut needs_approval = false;
     let (res_ok, host_label, summary_text) = if actions.is_empty() {
-      (false, "本机".to_string(), "未解析到有效的 diehao-desktop 指令".to_string())
+      (false, "本机".to_string(), "未解析到有效的 senluo-desktop 指令".to_string())
     } else if is_emergency_stopped() {
       (false, "本机".to_string(), "已触发急停，桌面控制任务已中止".to_string())
     } else {
@@ -2334,7 +2334,7 @@ impl SessionManager {
                   }
                 }
               }
-              None if act.tool.starts_with("diehao_studio_") => {
+              None if act.tool.starts_with("senluo_studio_") => {
                 last_host = "创意工作台".to_string();
                 match crate::extensions::execute_studio_mcp_tool(&app, self, &act.tool, &act.args).await {
                   Ok(val) => {
@@ -2387,7 +2387,7 @@ impl SessionManager {
           );
           let body = parts.join("\n\n");
           let summary = format!(
-            "[本机桌面控制执行结果]\n{body}\n\n请根据以上执行结果继续下一步操作（输出 ```diehao-desktop 代码块），或若任务已完成则直接向用户汇报结果（不要再输出代码块）。"
+            "[本机桌面控制执行结果]\n{body}\n\n请根据以上执行结果继续下一步操作（输出 ```senluo-desktop 代码块），或若任务已完成则直接向用户汇报结果（不要再输出代码块）。"
           );
           (all_ok, last_host, summary)
         }
@@ -2404,7 +2404,7 @@ impl SessionManager {
       })
       .to_string();
       let script = format!(
-        "(() => {{ try {{ if (typeof window.__diehaoOnDesktopResult === 'function') window.__diehaoOnDesktopResult({req_json}, {res_json}); }} catch (_) {{}} }})();"
+        "(() => {{ try {{ if (typeof window.__senluoOnDesktopResult === 'function') window.__senluoOnDesktopResult({req_json}, {res_json}); }} catch (_) {{}} }})();"
       );
       let _ = wv.eval(&script);
     }

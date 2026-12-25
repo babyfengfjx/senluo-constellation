@@ -19,7 +19,7 @@ fi
 
 cargo build --manifest-path src-tauri/Cargo.toml --target aarch64-apple-ios --release --lib --features tauri/custom-protocol
 
-LIB_SRC="$ROOT_DIR/src-tauri/target/aarch64-apple-ios/release/libmulti_agent_account_manager_lib.a"
+LIB_SRC="$ROOT_DIR/src-tauri/target/aarch64-apple-ios/release/libsenluo_constellation_lib.a"
 LIB_DST_DIR="$ROOT_DIR/src-tauri/gen/apple/Externals/arm64/release"
 if [ ! -f "$LIB_SRC" ]; then
   echo "未找到编译后的 iOS 静态库: $LIB_SRC" >&2
@@ -65,11 +65,11 @@ for sdk_dep in ("CoreFoundation.framework", "SystemConfiguration.framework", "li
         if anchor in text:
             text = text.replace(anchor, f"{anchor}      {dep_line}\n", 1)
 
-text = text.replace("      PRODUCT_NAME: 叠号\n", "      PRODUCT_NAME: AccountManager\n")
+text = text.replace("      PRODUCT_NAME: 森罗星群\n", "      PRODUCT_NAME: AccountManager\n")
 if "        CFBundleDisplayName:" not in text:
     text = text.replace(
         "        LSRequiresIPhoneOS: true\n",
-        "        CFBundleDisplayName: 叠号\n        LSRequiresIPhoneOS: true\n",
+        "        CFBundleDisplayName: 森罗星群\n        LSRequiresIPhoneOS: true\n",
         1,
     )
 if "        CFBundleDevelopmentRegion:" not in text:
@@ -172,8 +172,8 @@ rm -rf "$BUILD_DIR" "$PAYLOAD_DIR" "$IPA_PATH"
 mkdir -p "$BUILD_DIR" "$SYM_DIR" "$OBJ_DIR"
 
 SKIP_TAURI_XCODE_SCRIPT=1 xcodebuild \
-  -project "$ROOT_DIR/src-tauri/gen/apple/multi-agent-account-manager.xcodeproj" \
-  -target "multi-agent-account-manager_iOS" \
+  -project "$ROOT_DIR/src-tauri/gen/apple/senluo-constellation.xcodeproj" \
+  -target "senluo-constellation_iOS" \
   -configuration release \
   -sdk iphoneos \
   CONFIGURATION_BUILD_DIR="$BUILD_DIR" \

@@ -784,7 +784,7 @@ async fn upload_attachment(
   att: &DirectUploadAttachment,
 ) -> Result<(String, String), String> {
   let bytes = read_attachment_bytes(att)?;
-  let boundary = format!("----DiehaoGeminiUpload{}", Uuid::new_v4().simple());
+  let boundary = format!("----SenluoGeminiUpload{}", Uuid::new_v4().simple());
   let safe_name = att
     .name
     .replace('"', "_")
@@ -1419,7 +1419,7 @@ pub mod desktop_browser_login {
     if !src.is_file() {
       return Err("SQLite 文件不存在".to_string());
     }
-    let dir = std::env::temp_dir().join(format!("diehao_gemini_db_{}", Uuid::new_v4().simple()));
+    let dir = std::env::temp_dir().join(format!("senluo_gemini_db_{}", Uuid::new_v4().simple()));
     std::fs::create_dir_all(&dir).map_err(|e| format!("创建临时目录失败: {e}"))?;
     let file_name = src
       .file_name()

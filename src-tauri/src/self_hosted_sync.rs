@@ -21,8 +21,8 @@ use tokio_tungstenite::tungstenite::http::{header, HeaderValue, StatusCode};
 use tokio_tungstenite::tungstenite::Message;
 use url::Url;
 
-const EVENT_SCOPE_DEFAULT: &str = "diehao-self-hosted-v1";
-const RAW_OFFICIAL_SERVER_URL: &str = match option_env!("DIEHAO_SERVER_URL") {
+const EVENT_SCOPE_DEFAULT: &str = "senluo-self-hosted-v1";
+const RAW_OFFICIAL_SERVER_URL: &str = match option_env!("SENLUO_SERVER_URL") {
   Some(v) => v,
   None => "",
 };
@@ -354,7 +354,7 @@ static MOBILE_DEVICE_IDENTITY_CACHE: StdMutex<Option<(String, String)>> = StdMut
 
 fn format_stable_device_id(prefix: &str, seed: &str) -> String {
   let mut hasher = Sha256::new();
-  hasher.update(b"diehao-dev-v1:");
+  hasher.update(b"senluo-dev-v1:");
   hasher.update(prefix.as_bytes());
   hasher.update(b":");
   hasher.update(seed.trim().as_bytes());
@@ -1597,7 +1597,7 @@ mod tests {
     let variants = vec![
       SyncEventPayload::RemoteHostPresence {
         device_id: "dev-mac-1".to_string(),
-        device_name: "Diehao macOS".to_string(),
+        device_name: "Senluo macOS".to_string(),
         platform: "macos".to_string(),
         remote_control_enabled: true,
         hosted_agent_ids: vec!["agent-1".to_string()],
@@ -1668,10 +1668,10 @@ mod tests {
   }
 
   #[test]
-  fn device_name_has_no_diehao_prefix_and_hw_id_is_stable() {
+  fn device_name_has_no_senluo_prefix_and_hw_id_is_stable() {
     let name = default_device_name();
     assert!(!name.trim().is_empty());
-    assert!(!name.starts_with("Diehao "));
+    assert!(!name.starts_with("Senluo "));
     if let Some(id1) = stable_hardware_device_id() {
       let id2 = stable_hardware_device_id().expect("second call returns id");
       assert_eq!(id1, id2);
@@ -1690,15 +1690,15 @@ mod tests {
     store.cloud_account.server_url = "https://ldjx7.dpdns.org".to_string();
     store.settings.webdav.provider = CloudSyncProvider::SelfHosted;
     store.settings.webdav.url = "https://ldjx7.dpdns.org/".to_string();
-    assert!(migrate_legacy_official_server_urls_to(&mut store, "https://api.diehao.top"));
-    assert_eq!(store.cloud_account.server_url, "https://api.diehao.top");
-    assert_eq!(store.settings.webdav.url, "https://api.diehao.top");
-    assert!(!migrate_legacy_official_server_urls_to(&mut store, "https://api.diehao.top"));
+    assert!(migrate_legacy_official_server_urls_to(&mut store, "https://api.senluo.top"));
+    assert_eq!(store.cloud_account.server_url, "https://api.senluo.top");
+    assert_eq!(store.settings.webdav.url, "https://api.senluo.top");
+    assert!(!migrate_legacy_official_server_urls_to(&mut store, "https://api.senluo.top"));
 
     store.cloud_account.server_url = "https://my-self-host.example.com".to_string();
     store.settings.webdav.provider = CloudSyncProvider::Webdav;
     store.settings.webdav.url = "https://ldjx7.dpdns.org".to_string();
-    assert!(!migrate_legacy_official_server_urls_to(&mut store, "https://api.diehao.top"));
+    assert!(!migrate_legacy_official_server_urls_to(&mut store, "https://api.senluo.top"));
     assert_eq!(store.cloud_account.server_url, "https://my-self-host.example.com");
     assert_eq!(store.settings.webdav.url, "https://ldjx7.dpdns.org");
   }

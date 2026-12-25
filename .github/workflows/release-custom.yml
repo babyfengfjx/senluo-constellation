@@ -100,8 +100,8 @@ jobs:
         if: steps.pro_overlay.outputs.enabled == 'true'
         run: node .pro-overlay/scripts/build-social-bridge.mjs --targets ${{ matrix.targets }} --out-dir src-tauri/binaries
       - env:
-          DIEHAO_SERVER_URL: ${{ secrets.DIEHAO_SERVER_URL }}
-          DIEHAO_PRO_PUBLIC_KEY_B64: ${{ secrets.DIEHAO_PRO_PUBLIC_KEY_B64 }}
+          SENLUO_SERVER_URL: ${{ secrets.SENLUO_SERVER_URL }}
+          SENLUO_PRO_PUBLIC_KEY_B64: ${{ secrets.SENLUO_PRO_PUBLIC_KEY_B64 }}
           MAAM_RELAY_URL: ${{ secrets.MAAM_RELAY_URL }}
         run: npm run tauri -- build ${{ matrix.build }} --config ${{ steps.pro_overlay.outputs.enabled == 'true' && 'src-tauri/tauri.desktop.pro.conf.json' || 'src-tauri/tauri.desktop.conf.json' }} --ci
       - uses: actions/upload-artifact@v7
@@ -200,7 +200,7 @@ jobs:
           for key in ("app_name", "main_activity_title"):
               txt = re.sub(
                   rf'(<string name="{key}">)[^<]*(</string>)',
-                  r'\1Diehao\2',
+                  r'\1Senluo\2',
                   txt,
               )
           en_strings.write_text(txt, encoding="utf-8")
@@ -210,7 +210,7 @@ jobs:
           for key in ("app_name", "main_activity_title"):
               zh_txt = re.sub(
                   rf'(<string name="{key}">)[^<]*(</string>)',
-                  r'\1叠号\2',
+                  r'\1森罗星群\2',
                   zh_txt,
               )
           (zh_dir / "strings.xml").write_text(zh_txt, encoding="utf-8")
@@ -257,8 +257,8 @@ jobs:
       - name: Build test APK
         if: env.APK_VARIANT == 'debug'
         env:
-          DIEHAO_SERVER_URL: ${{ secrets.DIEHAO_SERVER_URL }}
-          DIEHAO_PRO_PUBLIC_KEY_B64: ${{ secrets.DIEHAO_PRO_PUBLIC_KEY_B64 }}
+          SENLUO_SERVER_URL: ${{ secrets.SENLUO_SERVER_URL }}
+          SENLUO_PRO_PUBLIC_KEY_B64: ${{ secrets.SENLUO_PRO_PUBLIC_KEY_B64 }}
           MAAM_RELAY_URL: ${{ secrets.MAAM_RELAY_URL }}
         run: |
           ok=0
@@ -275,12 +275,12 @@ jobs:
           fi
           debug_apk=$(find src-tauri/gen/android/app/build/outputs/apk -path '*/debug/*.apk' | head -n 1)
           : "${debug_apk:?Missing debug APK}"
-          cp "$debug_apk" "$RUNNER_TEMP/account-manager-debug.apk"
+          cp "$debug_apk" "$RUNNER_TEMP/senluo-constellation-debug.apk"
       - name: Build release APK
         if: env.APK_VARIANT == 'release'
         env:
-          DIEHAO_SERVER_URL: ${{ secrets.DIEHAO_SERVER_URL }}
-          DIEHAO_PRO_PUBLIC_KEY_B64: ${{ secrets.DIEHAO_PRO_PUBLIC_KEY_B64 }}
+          SENLUO_SERVER_URL: ${{ secrets.SENLUO_SERVER_URL }}
+          SENLUO_PRO_PUBLIC_KEY_B64: ${{ secrets.SENLUO_PRO_PUBLIC_KEY_B64 }}
           MAAM_RELAY_URL: ${{ secrets.MAAM_RELAY_URL }}
         run: |
           ok=0
@@ -306,7 +306,7 @@ jobs:
           umask 077
           : "${ANDROID_KEYSTORE_BASE64:?Missing release keystore}"
           keystore="$RUNNER_TEMP/android-release.keystore"
-          aligned="$RUNNER_TEMP/account-manager-aligned.apk"
+          aligned="$RUNNER_TEMP/senluo-constellation-aligned.apk"
           trap 'rm -f "$keystore" "$aligned"' EXIT
           printf %s "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"
           unsigned=$(find src-tauri/gen/android/app/build/outputs/apk -path '*/release/*-unsigned.apk' | head -n 1)
@@ -318,11 +318,11 @@ jobs:
             --v1-signing-enabled true \
             --v2-signing-enabled true \
             --v3-signing-enabled true \
-            --out "$RUNNER_TEMP/account-manager-release.apk" \
+            --out "$RUNNER_TEMP/senluo-constellation-release.apk" \
             "$aligned"
       - name: Verify APK signature
         run: |
-          apk=$(find "$RUNNER_TEMP" -maxdepth 1 -name 'account-manager-*.apk' | head -n 1)
+          apk=$(find "$RUNNER_TEMP" -maxdepth 1 -name 'senluo-constellation-*.apk' | head -n 1)
           : "${apk:?Missing built APK}"
           if [ "$APK_VARIANT" = "release" ]; then
             verify_out=$("$ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner" verify --min-sdk-version 23 --verbose "$apk")
@@ -356,7 +356,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: android-universal-${{ env.APK_VARIANT }}
-          path: ${{ runner.temp }}/account-manager-*.apk
+          path: ${{ runner.temp }}/senluo-constellation-*.apk
           if-no-files-found: error
 
 
@@ -393,14 +393,14 @@ jobs:
             exit 1
           fi
 
-          cp "$win_exe" "$pub_dir/account-manager-windows-x64-setup.exe"
-          cp "$android_apk" "$pub_dir/account-manager-android-universal-release.apk"
+          cp "$win_exe" "$pub_dir/senluo-constellation-windows-x64-setup.exe"
+          cp "$android_apk" "$pub_dir/senluo-constellation-android-universal-release.apk"
 
           if [ ! -f browser-extension/manifest.json ]; then
             echo "Missing browser-extension/manifest.json" >&2
             exit 1
           fi
-          zip -r "$pub_dir/account-manager-browser-extension.zip" browser-extension \
+          zip -r "$pub_dir/senluo-constellation-browser-extension.zip" browser-extension \
             -x '*.DS_Store' '*__MACOSX*' '*.map'
 
           cfg_version=$(jq -r '.version' src-tauri/tauri.conf.json)
@@ -412,10 +412,10 @@ jobs:
             tag="v${version}"
           fi
 
-          win_sha=$(sha256sum "$pub_dir/account-manager-windows-x64-setup.exe" | awk '{print $1}')
-          win_size=$(stat -c%s "$pub_dir/account-manager-windows-x64-setup.exe")
-          apk_sha=$(sha256sum "$pub_dir/account-manager-android-universal-release.apk" | awk '{print $1}')
-          apk_size=$(stat -c%s "$pub_dir/account-manager-android-universal-release.apk")
+          win_sha=$(sha256sum "$pub_dir/senluo-constellation-windows-x64-setup.exe" | awk '{print $1}')
+          win_size=$(stat -c%s "$pub_dir/senluo-constellation-windows-x64-setup.exe")
+          apk_sha=$(sha256sum "$pub_dir/senluo-constellation-android-universal-release.apk" | awk '{print $1}')
+          apk_size=$(stat -c%s "$pub_dir/senluo-constellation-android-universal-release.apk")
 
           base_url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}"
           pub_date=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
@@ -432,11 +432,11 @@ jobs:
             --arg notes "$notes" \
             --arg pub_date "$pub_date" \
             --arg release_page_url "https://github.com/${GITHUB_REPOSITORY}/releases/tag/${tag}" \
-            --arg min_supported_version "${{ vars.DIEHAO_MIN_SUPPORTED_VERSION || '0.9.7' }}" \
-            --arg win_url "${base_url}/account-manager-windows-x64-setup.exe" \
+            --arg min_supported_version "${{ vars.SENLUO_MIN_SUPPORTED_VERSION || '0.9.7' }}" \
+            --arg win_url "${base_url}/senluo-constellation-windows-x64-setup.exe" \
             --arg win_sha "$win_sha" \
             --argjson win_size "$win_size" \
-            --arg apk_url "${base_url}/account-manager-android-universal-release.apk" \
+            --arg apk_url "${base_url}/senluo-constellation-android-universal-release.apk" \
             --arg apk_sha "$apk_sha" \
             --argjson apk_size "$apk_size" \
             '{
@@ -449,13 +449,13 @@ jobs:
                 windows: {
                   url: $win_url,
                   sha256: $win_sha,
-                  filename: "account-manager-windows-x64-setup.exe",
+                  filename: "senluo-constellation-windows-x64-setup.exe",
                   size: $win_size
                 },
                 android: {
                   url: $apk_url,
                   sha256: $apk_sha,
-                  filename: "account-manager-android-universal-release.apk",
+                  filename: "senluo-constellation-android-universal-release.apk",
                   size: $apk_size
                 },
               }
@@ -469,14 +469,14 @@ jobs:
         run: |
           pub_dir="$RUNNER_TEMP/publish"
           files=(
-            "$pub_dir/account-manager-windows-x64-setup.exe"
-            "$pub_dir/account-manager-android-universal-release.apk"
-            "$pub_dir/account-manager-browser-extension.zip"
+            "$pub_dir/senluo-constellation-windows-x64-setup.exe"
+            "$pub_dir/senluo-constellation-android-universal-release.apk"
+            "$pub_dir/senluo-constellation-browser-extension.zip"
             "$pub_dir/latest.json"
           )
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" "${files[@]}" --clobber
-            gh release edit "$RELEASE_TAG" --title "叠号 $RELEASE_TAG" --notes-file "$pub_dir/release-notes.txt"
+            gh release edit "$RELEASE_TAG" --title "森罗星群 $RELEASE_TAG" --notes-file "$pub_dir/release-notes.txt"
           else
             extra_args=()
             if [ "${{ github.ref_type }}" != "tag" ]; then
@@ -484,6 +484,6 @@ jobs:
             fi
             gh release create "$RELEASE_TAG" "${files[@]}" \
               "${extra_args[@]}" \
-              --title "叠号 $RELEASE_TAG" \
+              --title "森罗星群 $RELEASE_TAG" \
               --notes-file "$pub_dir/release-notes.txt"
           fi

@@ -23,8 +23,8 @@ var (
 	protectListener *net.UnixListener
 )
 
-//export DiehaoSingBoxSetBypassNetwork
-func DiehaoSingBoxSetBypassNetwork(netHandle C.uint64_t) {
+//export SenluoSingBoxSetBypassNetwork
+func SenluoSingBoxSetBypassNetwork(netHandle C.uint64_t) {
 	bypassNetHandle.Store(uint64(netHandle))
 }
 
@@ -56,8 +56,8 @@ func handleProtectConn(conn *net.UnixConn) {
 	_, _ = conn.Write([]byte{0})
 }
 
-//export DiehaoSingBoxEnsureProtectServer
-func DiehaoSingBoxEnsureProtectServer(socketPath *C.char, errorBuffer *C.char, errorCapacity C.size_t) C.int {
+//export SenluoSingBoxEnsureProtectServer
+func SenluoSingBoxEnsureProtectServer(socketPath *C.char, errorBuffer *C.char, errorCapacity C.size_t) C.int {
 	defer func() {
 		if recover() != nil {
 			writeError(errorBuffer, errorCapacity, "protect socket 初始化异常")

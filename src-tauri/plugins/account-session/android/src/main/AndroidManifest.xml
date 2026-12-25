@@ -29,26 +29,26 @@
 
     <application android:networkSecurityConfig="@xml/maam_network_security_config">
         <provider
-            android:name="com.ldjx.accountmanager.AccountDownloadFileProvider"
+            android:name="com.senluo.constellation.AccountDownloadFileProvider"
             android:authorities="${applicationId}.downloadprovider"
             android:exported="false"
             android:grantUriPermissions="true">
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/maam_download_paths" />
         </provider>
         <activity
-            android:name="com.ldjx.accountmanager.AccountWebActivity"
+            android:name="com.senluo.constellation.AccountWebActivity"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|screenLayout|uiMode"
             android:windowSoftInputMode="adjustResize"
             android:exported="false"
             android:launchMode="singleTop"
             android:theme="@style/Theme.AppCompat.Light.NoActionBar" />
         <activity
-            android:name="com.ldjx.accountmanager.QrScannerActivity"
+            android:name="com.senluo.constellation.QrScannerActivity"
             android:configChanges="orientation|keyboardHidden|screenSize"
             android:exported="false"
             android:theme="@style/Theme.AppCompat.NoActionBar" />
         <activity
-            android:name="com.ldjx.accountmanager.OAuthCallbackActivity"
+            android:name="com.senluo.constellation.OAuthCallbackActivity"
             android:exported="true"
             android:launchMode="singleTop"
             android:noHistory="true"

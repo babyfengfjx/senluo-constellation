@@ -2187,7 +2187,7 @@ impl SessionManager {
       if !alive_nav.load(Ordering::SeqCst) {
         return false;
       }
-      if url.scheme() == "diehao-desktop" {
+      if url.scheme() == "senluo-desktop" {
         use base64::Engine as _;
         let mut req_id = String::new();
         let mut approved = false;
@@ -4492,7 +4492,7 @@ impl SessionManager {
         tauri::async_runtime::spawn(async move {
           let actions = crate::desktop_tools::parse_desktop_action_json(&raw_json);
           let (res_ok, host_label, summary_text) = if actions.is_empty() {
-            (false, "远程电脑".to_string(), "未解析到有效的 diehao-desktop 指令".to_string())
+            (false, "远程电脑".to_string(), "未解析到有效的 senluo-desktop 指令".to_string())
           } else {
             let (remote_hosts, webdav_cfg, local_dev_id, caller_name) = {
               let locked = mgr.inner.lock().await;
@@ -4622,7 +4622,7 @@ impl SessionManager {
           let req_id_json = serde_json::to_string(&request_id).unwrap_or_else(|_| "\"\"".to_string());
           let res_json = serde_json::to_string(&res_payload).unwrap_or_else(|_| "{}".to_string());
           let callback_js = format!(
-            "window.__diehaoOnDesktopResult && window.__diehaoOnDesktopResult({req_id_json}, {res_json});"
+            "window.__senluoOnDesktopResult && window.__senluoOnDesktopResult({req_id_json}, {res_json});"
           );
           let _ = crate::platform::mobile::eval_active_webview_js(&app_e, switch_seq, &callback_js)
             .await;

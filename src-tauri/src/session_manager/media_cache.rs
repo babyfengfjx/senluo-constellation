@@ -547,7 +547,7 @@ impl SessionManager {
 
   fn resolve_safe_muse_temp_path(raw_name: &str) -> Option<std::path::PathBuf> {
     let trimmed = raw_name.trim();
-    if !trimmed.starts_with("diehao-muse-media-")
+    if !trimmed.starts_with("senluo-muse-media-")
       || Self::validate_media_cache_filename(trimmed).is_err()
     {
       return None;

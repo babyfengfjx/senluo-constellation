@@ -54,8 +54,8 @@ case "$1" in
       fi
       mkdir -p "$out_dir/$abi"
       GOARCH="$arch" GOARM=7 CC="$clang_dir/${triple}24-clang" \
-        go build "${flags[@]}" -buildmode=c-shared -o "$out_dir/$abi/libdiehao_sing_box.so" .
-      rm "$out_dir/$abi/libdiehao_sing_box.h"
+        go build "${flags[@]}" -buildmode=c-shared -o "$out_dir/$abi/libsenluo_sing_box.so" .
+      rm "$out_dir/$abi/libsenluo_sing_box.h"
     done
     ;;
   ios)
@@ -70,7 +70,7 @@ case "$1" in
     export CGO_CFLAGS="-target $triple"
     export CGO_LDFLAGS="-target $triple"
     mkdir -p "$out_dir"
-    go build "${flags[@]}" -buildmode=c-archive -o "$out_dir/libdiehao_sing_box.a" .
+    go build "${flags[@]}" -buildmode=c-archive -o "$out_dir/libsenluo_sing_box.a" .
     ;;
   *) exit 1 ;;
 esac

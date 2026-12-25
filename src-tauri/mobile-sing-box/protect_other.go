@@ -7,13 +7,13 @@ package main
 */
 import "C"
 
-//export DiehaoSingBoxSetBypassNetwork
-func DiehaoSingBoxSetBypassNetwork(netHandle C.uint64_t) {
+//export SenluoSingBoxSetBypassNetwork
+func SenluoSingBoxSetBypassNetwork(netHandle C.uint64_t) {
 	_ = netHandle
 }
 
-//export DiehaoSingBoxEnsureProtectServer
-func DiehaoSingBoxEnsureProtectServer(socketPath *C.char, errorBuffer *C.char, errorCapacity C.size_t) C.int {
+//export SenluoSingBoxEnsureProtectServer
+func SenluoSingBoxEnsureProtectServer(socketPath *C.char, errorBuffer *C.char, errorCapacity C.size_t) C.int {
 	_ = socketPath
 	_ = errorBuffer
 	_ = errorCapacity
