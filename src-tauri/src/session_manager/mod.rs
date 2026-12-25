@@ -1257,8 +1257,7 @@ impl SessionManager {
           && acc.cookie_expires_at_ms.is_none()
           && !acc.cookie_session_only
         {
-          let ls_path = loaded
-            .app_data_dir
+          let ls_path = app_data_dir
             .join("profiles")
             .join(&acc.uuid)
             .join("synced_local_storage.json");
