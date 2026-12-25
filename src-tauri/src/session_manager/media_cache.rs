@@ -263,7 +263,12 @@ impl SessionManager {
     const MAX_LOCAL_FILES: usize = 12;
     const MAX_LOCAL_FILE_BYTES: u64 = 50 * 1024 * 1024;
     let cache_dir = app_data_dir.join("media_cache");
-    let mut cache_dir_ready = false;
+    // 安全策略：禁止从不受信任的 AI 回复 Markdown 任意读取本机磁盘文件（防止 Prompt 注入窃取敏感文件）。
+    // 仅允许引用已位于本应用 media_cache 目录内的普通文件，且拒绝符号链接与敏感路径。
+    let Some(canonical_cache_dir) = std::fs::canonicalize(&cache_dir).ok() else {
+      return (text.to_string(), Vec::new());
+    };
+    let mut cache_dir_ready = true;
     let mut seen_paths = HashSet::<std::path::PathBuf>::new();
     let mut out_media = Vec::<GroupMediaAttachment>::new();
     let mut cleaned = String::with_capacity(text.len());
@@ -322,65 +327,71 @@ impl SessionManager {
       let full_token = &text[prefix_start..token_end];
 
       if let Some(path) = Self::resolve_markdown_local_path(raw_target) {
-        let meta_ok = std::fs::metadata(&path)
+        let meta_ok = std::fs::symlink_metadata(&path)
           .ok()
-          .filter(|m| m.is_file() && m.len() <= MAX_LOCAL_FILE_BYTES);
+          .filter(|m| !m.file_type().is_symlink() && m.is_file() && m.len() <= MAX_LOCAL_FILE_BYTES);
         if meta_ok.is_some() {
-          let canonical = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-          if seen_paths.contains(&canonical) {
-            if !is_image {
-              cleaned.push_str(label);
+          if let Ok(canonical) = std::fs::canonicalize(&path) {
+            if !canonical.starts_with(&canonical_cache_dir) {
+              cleaned.push_str(full_token);
+              cursor = token_end;
+              continue;
             }
-            cursor = token_end;
-            continue;
-          }
-          if out_media.len() < MAX_LOCAL_FILES {
-            if let Ok(bytes) = std::fs::read(&canonical) {
-              if (bytes.len() as u64) <= MAX_LOCAL_FILE_BYTES {
-                if !cache_dir_ready {
-                  let _ = std::fs::create_dir_all(&cache_dir);
-                  cache_dir_ready = true;
-                }
-                let file_name = canonical
-                  .file_name()
-                  .map(|s| s.to_string_lossy().to_string())
-                  .unwrap_or_else(|| "file.bin".to_string());
-                let kind = crate::protocol_client::classify_media_kind("", None, Some(&file_name));
-                let ext = Self::safe_media_cache_ext(None, Some(&file_name), "");
-                let cache_name = format!("{}.{}", Uuid::new_v4().simple(), ext);
-                if std::fs::write(cache_dir.join(&cache_name), &bytes).is_ok() {
-                  seen_paths.insert(canonical);
-                  let resolved_mime = Self::mime_from_cache_filename(&cache_name).to_string();
-                  let text_preview =
-                    Self::extract_utf8_text_preview(&bytes, Some(&resolved_mime), Some(&file_name), "");
-                  let inline_url = if kind == "image" && bytes.len() <= 256 * 1024 {
-                    format!(
-                      "data:{};base64,{}",
-                      resolved_mime,
-                      base64::engine::general_purpose::STANDARD.encode(&bytes)
-                    )
-                  } else {
-                    String::new()
-                  };
-                  out_media.push(GroupMediaAttachment {
-                    kind: kind.to_string(),
-                    url: inline_url,
-                    mime_type: Some(resolved_mime),
-                    name: Some(file_name.clone()),
-                    local_path: Some(cache_name),
-                    text_preview,
-                    size_bytes: Some(bytes.len() as u64),
-                    sync_blob_sha256: None,
-                  });
-                  if !is_image {
-                    cleaned.push_str(if label.trim().is_empty() {
-                      &file_name
-                    } else {
-                      label
-                    });
+            if seen_paths.contains(&canonical) {
+              if !is_image {
+                cleaned.push_str(label);
+              }
+              cursor = token_end;
+              continue;
+            }
+            if out_media.len() < MAX_LOCAL_FILES {
+              if let Ok(bytes) = std::fs::read(&canonical) {
+                if (bytes.len() as u64) <= MAX_LOCAL_FILE_BYTES {
+                  if !cache_dir_ready {
+                    let _ = std::fs::create_dir_all(&cache_dir);
+                    cache_dir_ready = true;
                   }
-                  cursor = token_end;
-                  continue;
+                  let file_name = canonical
+                    .file_name()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "file.bin".to_string());
+                  let kind = crate::protocol_client::classify_media_kind("", None, Some(&file_name));
+                  let ext = Self::safe_media_cache_ext(None, Some(&file_name), "");
+                  let cache_name = format!("{}.{}", Uuid::new_v4().simple(), ext);
+                  if std::fs::write(cache_dir.join(&cache_name), &bytes).is_ok() {
+                    seen_paths.insert(canonical);
+                    let resolved_mime = Self::mime_from_cache_filename(&cache_name).to_string();
+                    let text_preview =
+                      Self::extract_utf8_text_preview(&bytes, Some(&resolved_mime), Some(&file_name), "");
+                    let inline_url = if kind == "image" && bytes.len() <= 256 * 1024 {
+                      format!(
+                        "data:{};base64,{}",
+                        resolved_mime,
+                        base64::engine::general_purpose::STANDARD.encode(&bytes)
+                      )
+                    } else {
+                      String::new()
+                    };
+                    out_media.push(GroupMediaAttachment {
+                      kind: kind.to_string(),
+                      url: inline_url,
+                      mime_type: Some(resolved_mime),
+                      name: Some(file_name.clone()),
+                      local_path: Some(cache_name),
+                      text_preview,
+                      size_bytes: Some(bytes.len() as u64),
+                      sync_blob_sha256: None,
+                    });
+                    if !is_image {
+                      cleaned.push_str(if label.trim().is_empty() {
+                        &file_name
+                      } else {
+                        label
+                      });
+                    }
+                    cursor = token_end;
+                    continue;
+                  }
                 }
               }
             }

@@ -3,6 +3,8 @@
 
   const SENSITIVE_AUTOCOMPLETE_RE =
     /\b(current-password|new-password|one-time-code|cc-number|cc-csc|cc-exp)\b/i;
+  const SENSITIVE_FIELD_HINT_RE =
+    /\b(password|passwd|passcode|otp|totp|2fa|mfa|cvv|cvc|csc|card.?num|credit.?card|secret|api.?key|pin.?code)\b/i;
 
   function isElementVisible(el) {
     if (!el || el.nodeType !== 1) return false;
@@ -31,10 +33,16 @@
     const tag = (el.tagName || "").toLowerCase();
     const type = (el.getAttribute("type") || "").toLowerCase();
     const ac = (el.getAttribute("autocomplete") || "").toLowerCase();
+    const hint = [
+      el.getAttribute("name") || "",
+      el.getAttribute("id") || "",
+      el.getAttribute("aria-label") || "",
+      el.getAttribute("placeholder") || "",
+    ].join(" ");
     if (tag === "input" && type === "password") {
       return { isPassword: true, isSensitive: true };
     }
-    if (SENSITIVE_AUTOCOMPLETE_RE.test(ac)) {
+    if (SENSITIVE_AUTOCOMPLETE_RE.test(ac) || SENSITIVE_FIELD_HINT_RE.test(hint)) {
       return { isPassword: false, isSensitive: true };
     }
     return { isPassword: false, isSensitive: false };
@@ -161,14 +169,17 @@
           if (lbl) labelText = trimText(lbl.innerText, 60);
         }
         if (!labelText) {
-          labelText = trimText(el.innerText || el.value || "", 60);
+          labelText = trimText(
+            el.getAttribute("aria-label") || el.getAttribute("placeholder") || "",
+            60
+          );
         }
       } else {
         labelText = trimText(el.innerText || el.textContent || "", 80);
       }
 
       let safeValue = "";
-      if (sens.isPassword) {
+      if (sens.isPassword || sens.isSensitive) {
         safeValue = "";
       } else if (tag === "input" || tag === "textarea") {
         safeValue = trimText(el.value || "", 80);

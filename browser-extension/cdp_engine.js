@@ -328,7 +328,7 @@
           const isSensitive = isPassword || SENSITIVE_AUTOCOMPLETE_RE.test(ac);
 
           const axName = trimText(node?.name?.value || "", 80);
-          const rawVal = isPassword ? "" : trimText(node?.value?.value ?? attrs.value ?? "", 80);
+          const rawVal = isPassword || isSensitive ? "" : trimText(node?.value?.value ?? attrs.value ?? "", 80);
           const checked =
             role === "checkbox" || role === "radio" || role === "switch" || type === "checkbox" || type === "radio"
               ? props.checked === true || props.checked === "true"

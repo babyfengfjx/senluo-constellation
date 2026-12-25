@@ -1,11 +1,14 @@
 services:
   senluo-constellation-sync:
     build: .
-    # build: .
     container_name: senluo-constellation-sync-server
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     ports:
-      - "8787:8787"
+      - "127.0.0.1:8787:8787"
     environment:
       BIND_ADDR: "0.0.0.0:8787"
       DATA_DIR: "/data"

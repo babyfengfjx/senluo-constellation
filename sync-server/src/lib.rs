@@ -1,7 +1,8 @@
 use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{DefaultBodyLimit, Path, Query, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
@@ -12,7 +13,7 @@ use hmac::Hmac;
 use pbkdf2::pbkdf2;
 use rand::rngs::OsRng;
 use rand::RngCore;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -21,12 +22,16 @@ use std::path::{Path as StdPath, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::sync::mpsc;
-use tower_http::cors::{Any, CorsLayer};
+use tokio::sync::{mpsc, Semaphore};
 use uuid::Uuid;
 
 const PASSWORD_PBKDF2_ITERS: u32 = 200_000;
 const MAX_EVENTS_BATCH: usize = 200;
+const AUTH_RATE_WINDOW_MS: u64 = 10 * 60 * 1000;
+const AUTH_RATE_MAX_FAILURES: usize = 10;
+const MAX_WS_CONNS_PER_USER: usize = 32;
+const WS_OUTBOUND_QUEUE_CAP: usize = 64;
+const PASSWORD_HASH_CONCURRENCY: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -102,7 +107,7 @@ enum WsOutbound {
 struct WsClientHandle {
   conn_id: u64,
   device_id: String,
-  tx: mpsc::UnboundedSender<WsOutbound>,
+  tx: mpsc::Sender<WsOutbound>,
 }
 
 pub struct AppState {
@@ -111,6 +116,8 @@ pub struct AppState {
   config: ServerConfig,
   ws_clients: Mutex<HashMap<String, Vec<WsClientHandle>>>,
   next_conn_id: AtomicU64,
+  hash_sem: Arc<Semaphore>,
+  auth_rate_limits: Mutex<HashMap<String, Vec<u64>>>,
 }
 
 impl AppState {
@@ -194,11 +201,50 @@ impl AppState {
       config,
       ws_clients: Mutex::new(HashMap::new()),
       next_conn_id: AtomicU64::new(1),
+      hash_sem: Arc::new(Semaphore::new(PASSWORD_HASH_CONCURRENCY)),
+      auth_rate_limits: Mutex::new(HashMap::new()),
     }))
   }
 
+  fn is_rate_limited(&self, bucket: &str) -> bool {
+    let now = now_ms();
+    let cutoff = now.saturating_sub(AUTH_RATE_WINDOW_MS);
+    let Ok(mut map) = self.auth_rate_limits.lock() else {
+      return false;
+    };
+    if let Some(entries) = map.get_mut(bucket) {
+      entries.retain(|&ts| ts >= cutoff);
+      entries.len() >= AUTH_RATE_MAX_FAILURES
+    } else {
+      false
+    }
+  }
+
+  fn record_rate_hit(&self, bucket: &str) {
+    let now = now_ms();
+    let cutoff = now.saturating_sub(AUTH_RATE_WINDOW_MS);
+    let Ok(mut map) = self.auth_rate_limits.lock() else {
+      return;
+    };
+    if map.len() > 4096 {
+      map.retain(|_, v| {
+        v.retain(|&ts| ts >= cutoff);
+        !v.is_empty()
+      });
+    }
+    let entries = map.entry(bucket.to_string()).or_default();
+    entries.retain(|&ts| ts >= cutoff);
+    entries.push(now);
+  }
+
+  fn clear_rate_bucket(&self, bucket: &str) {
+    if let Ok(mut map) = self.auth_rate_limits.lock() {
+      map.remove(bucket);
+    }
+  }
+
   fn broadcast_user(&self, user_id: &str, exclude_device_id: Option<&str>, text: &str) {
-    let targets: Vec<mpsc::UnboundedSender<WsOutbound>> = {
+    let targets: Vec<mpsc::Sender<WsOutbound>> = {
       let guard = match self.ws_clients.lock() {
         Ok(g) => g,
         Err(_) => return,
@@ -215,12 +261,12 @@ impl AppState {
         .unwrap_or_default()
     };
     for tx in targets {
-      let _ = tx.send(WsOutbound::Text(text.to_string()));
+      let _ = tx.try_send(WsOutbound::Text(text.to_string()));
     }
   }
 
   fn disconnect_device(&self, user_id: &str, device_id: &str) {
-    let targets: Vec<mpsc::UnboundedSender<WsOutbound>> = {
+    let targets: Vec<mpsc::Sender<WsOutbound>> = {
       let guard = match self.ws_clients.lock() {
         Ok(g) => g,
         Err(_) => return,
@@ -237,19 +283,29 @@ impl AppState {
         .unwrap_or_default()
     };
     for tx in targets {
-      let _ = tx.send(WsOutbound::Close);
+      let _ = tx.try_send(WsOutbound::Close);
     }
   }
 }
 
+async fn security_headers_middleware(req: Request, next: Next) -> Response {
+  let mut resp = next.run(req).await;
+  let headers = resp.headers_mut();
+  headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+  headers.insert(
+    header::X_CONTENT_TYPE_OPTIONS,
+    HeaderValue::from_static("nosniff"),
+  );
+  headers.insert(
+    header::REFERRER_POLICY,
+    HeaderValue::from_static("no-referrer"),
+  );
+  resp
+}
+
 pub fn build_router(state: Arc<AppState>) -> Router {
   let max_body = state.config.max_blob_bytes.max(state.config.max_snapshot_bytes) + 1024 * 1024;
-  let cors = CorsLayer::new()
-    .allow_origin(Any)
-    .allow_methods(Any)
-    .allow_headers(Any);
-
-  Router::new()
+  let auth_routes = Router::new()
     .route("/health", get(health_handler))
     .route("/v1/auth/register", post(register_handler))
     .route("/v1/auth/login", post(login_handler))
@@ -258,6 +314,9 @@ pub fn build_router(state: Arc<AppState>) -> Router {
     .route("/v1/auth/logout", post(logout_handler))
     .route("/v1/auth/change-password", post(change_password_handler))
     .route("/v1/sync/reset-e2ee", post(reset_e2ee_handler))
+    .layer(DefaultBodyLimit::max(64 * 1024));
+
+  let data_routes = Router::new()
     .route("/v1/snapshot", get(get_snapshot_handler).put(put_snapshot_handler))
     .route("/v1/events", get(get_events_handler).post(post_events_handler))
     .route("/v1/ws", get(ws_handler))
@@ -265,8 +324,12 @@ pub fn build_router(state: Arc<AppState>) -> Router {
       "/v1/blobs/:sha256",
       get(get_blob_handler).put(put_blob_handler).head(head_blob_handler),
     )
-    .layer(DefaultBodyLimit::max(max_body))
-    .layer(cors)
+    .layer(DefaultBodyLimit::max(max_body));
+
+  Router::new()
+    .merge(auth_routes)
+    .merge(data_routes)
+    .layer(middleware::from_fn(security_headers_middleware))
     .with_state(state)
 }
 
@@ -334,6 +397,36 @@ fn verify_password(password: &str, encoded: &str) -> bool {
   let mut actual = [0u8; 32];
   let _ = pbkdf2::<Hmac<Sha256>>(password.as_bytes(), &salt, PASSWORD_PBKDF2_ITERS, &mut actual);
   constant_time_eq(&actual, &expected)
+}
+
+async fn hash_password_async(sem: &Arc<Semaphore>, password: String) -> Result<String, Response> {
+  let _permit = sem.acquire().await.map_err(|_| {
+    json_error(
+      StatusCode::SERVICE_UNAVAILABLE,
+      "server_busy",
+      "服务繁忙，请稍后重试",
+    )
+  })?;
+  tokio::task::spawn_blocking(move || hash_password(&password))
+    .await
+    .map_err(|_| json_error(StatusCode::INTERNAL_SERVER_ERROR, "hash_failed", "密码处理失败"))
+}
+
+async fn verify_password_async(
+  sem: &Arc<Semaphore>,
+  password: String,
+  encoded: String,
+) -> Result<bool, Response> {
+  let _permit = sem.acquire().await.map_err(|_| {
+    json_error(
+      StatusCode::SERVICE_UNAVAILABLE,
+      "server_busy",
+      "服务繁忙，请稍后重试",
+    )
+  })?;
+  tokio::task::spawn_blocking(move || verify_password(&password, &encoded))
+    .await
+    .map_err(|_| json_error(StatusCode::INTERNAL_SERVER_ERROR, "verify_failed", "密码校验失败"))
 }
 
 fn generate_access_token() -> String {
@@ -583,6 +676,40 @@ async fn register_handler(
   State(state): State<Arc<AppState>>,
   Json(req): Json<RegisterReq>,
 ) -> Response {
+  // 先快速校验注册开关，避免注册已关闭时被滥用触发 PBKDF2 或爆破邀请码。
+  match state.config.allow_register {
+    RegisterMode::False => {
+      return json_error(StatusCode::FORBIDDEN, "register_disabled", "服务端已关闭注册");
+    }
+    RegisterMode::FirstOnly => {
+      let existing_users: i64 = {
+        let conn = match state.db.lock() {
+          Ok(c) => c,
+          Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "db_lock", "服务繁忙"),
+        };
+        conn
+          .query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))
+          .unwrap_or(0)
+      };
+      if existing_users > 0 {
+        return json_error(
+          StatusCode::FORBIDDEN,
+          "register_locked",
+          "已存在管理员账号，服务端已自动关闭公开注册",
+        );
+      }
+    }
+    RegisterMode::True => {}
+  }
+
+  if state.is_rate_limited("register:global") {
+    return json_error(
+      StatusCode::TOO_MANY_REQUESTS,
+      "rate_limited",
+      "注册尝试过于频繁，请稍后再试",
+    );
+  }
+
   let username = match normalize_username(&req.username) {
     Ok(u) => u,
     Err(resp) => return resp,
@@ -593,17 +720,24 @@ async fn register_handler(
   };
   if let Some(expected_invite) = &state.config.invite_code {
     let provided = req.invite_code.as_deref().unwrap_or("").trim();
-    if !constant_time_eq(provided.as_bytes(), expected_invite.as_bytes()) {
+    let provided_digest = Sha256::digest(provided.as_bytes());
+    let expected_digest = Sha256::digest(expected_invite.as_bytes());
+    if !constant_time_eq(&provided_digest, &expected_digest) {
+      state.record_rate_hit("register:global");
+      eprintln!("[audit] register rejected (invalid invite code) for user={username}");
       return json_error(StatusCode::FORBIDDEN, "invalid_invite_code", "注册邀请码无效");
     }
   }
 
-  let pwd_hash = hash_password(&password);
+  let pwd_hash = match hash_password_async(&state.hash_sem, password).await {
+    Ok(h) => h,
+    Err(resp) => return resp,
+  };
   let mut conn = match state.db.lock() {
     Ok(c) => c,
     Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "db_lock", "服务繁忙"),
   };
-  let tx = match conn.transaction() {
+  let tx = match conn.transaction_with_behavior(TransactionBehavior::Immediate) {
     Ok(t) => t,
     Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "db_tx", "事务开启失败"),
   };
@@ -660,6 +794,8 @@ async fn register_handler(
   if tx.commit().is_err() {
     return json_error(StatusCode::INTERNAL_SERVER_ERROR, "db_commit", "提交失败");
   }
+  state.clear_rate_bucket("register:global");
+  eprintln!("[audit] user registered user={username} device={device_id}");
 
   Json(json!({
     "userId": user_id,
@@ -688,36 +824,69 @@ async fn login_handler(
     Ok(u) => u,
     Err(resp) => return resp,
   };
-  let conn = match state.db.lock() {
-    Ok(c) => c,
-    Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "db_lock", "服务繁忙"),
+  let rate_key = format!("login:{username}");
+  if state.is_rate_limited(&rate_key) {
+    eprintln!("[audit] login rate-limited user={username}");
+    return json_error(
+      StatusCode::TOO_MANY_REQUESTS,
+      "rate_limited",
+      "登录失败次数过多，请 10 分钟后再试",
+    );
+  }
+  let row: Option<(String, String)> = {
+    let conn = match state.db.lock() {
+      Ok(c) => c,
+      Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "db_lock", "服务繁忙"),
+    };
+    conn
+      .query_row(
+        "SELECT id, password_hash FROM users WHERE username = ?1",
+        params![username],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+      )
+      .optional()
+      .ok()
+      .flatten()
   };
-  let row: Option<(String, String)> = conn
-    .query_row(
-      "SELECT id, password_hash FROM users WHERE username = ?1",
-      params![username],
-      |r| Ok((r.get(0)?, r.get(1)?)),
-    )
-    .optional()
-    .ok()
-    .flatten();
   let Some((user_id, pwd_hash)) = row else {
+    state.record_rate_hit(&rate_key);
+    eprintln!("[audit] login failed (unknown user) user={username}");
     return json_error(StatusCode::UNAUTHORIZED, "invalid_credentials", "用户名或密码错误");
   };
-  if !verify_password(&req.password, &pwd_hash) {
+  let verified = match verify_password_async(&state.hash_sem, req.password.clone(), pwd_hash).await {
+    Ok(ok) => ok,
+    Err(resp) => return resp,
+  };
+  if !verified {
+    state.record_rate_hit(&rate_key);
+    eprintln!("[audit] login failed (bad password) user={username}");
     return json_error(StatusCode::UNAUTHORIZED, "invalid_credentials", "用户名或密码错误");
   }
+  state.clear_rate_bucket(&rate_key);
   let active_ids = active_device_ids_for_user(&state, &user_id);
-  let Ok((device_id, token)) = upsert_device_session(
-    &conn,
-    &active_ids,
-    &user_id,
-    req.device_name.as_deref(),
-    req.platform.as_deref(),
-    req.device_id.as_deref(),
-  ) else {
-    return json_error(StatusCode::INTERNAL_SERVER_ERROR, "db_device", "签发设备令牌失败");
+  let rotated_existing = normalize_requested_device_id(req.device_id.as_deref());
+  let (device_id, token) = {
+    let conn = match state.db.lock() {
+      Ok(c) => c,
+      Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "db_lock", "服务繁忙"),
+    };
+    match upsert_device_session(
+      &conn,
+      &active_ids,
+      &user_id,
+      req.device_name.as_deref(),
+      req.platform.as_deref(),
+      req.device_id.as_deref(),
+    ) {
+      Ok(pair) => pair,
+      Err(_) => {
+        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "db_device", "签发设备令牌失败");
+      }
+    }
   };
+  if rotated_existing.as_deref() == Some(device_id.as_str()) {
+    state.disconnect_device(&user_id, &device_id);
+  }
   Json(json!({
     "userId": user_id,
     "username": username,
@@ -828,61 +997,105 @@ async fn change_password_handler(
     Ok(a) => a,
     Err(resp) => return resp,
   };
+  let rate_key = format!("chgpw:{}", authed.user_id);
+  if state.is_rate_limited(&rate_key) {
+    return json_error(
+      StatusCode::TOO_MANY_REQUESTS,
+      "rate_limited",
+      "修改密码失败次数过多，请稍后再试",
+    );
+  }
   let new_password = match validate_password(&req.new_password) {
     Ok(p) => p.to_string(),
     Err(resp) => return resp,
   };
-  let conn = match state.db.lock() {
-    Ok(c) => c,
-    Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "db_lock", "服务繁忙"),
+  let row: Option<String> = {
+    let conn = match state.db.lock() {
+      Ok(c) => c,
+      Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "db_lock", "服务繁忙"),
+    };
+    conn
+      .query_row(
+        "SELECT password_hash FROM users WHERE id = ?1",
+        params![authed.user_id],
+        |r| r.get(0),
+      )
+      .optional()
+      .ok()
+      .flatten()
   };
-  let row: Option<String> = conn
-    .query_row(
-      "SELECT password_hash FROM users WHERE id = ?1",
-      params![authed.user_id],
-      |r| r.get(0),
-    )
-    .optional()
-    .ok()
-    .flatten();
   let Some(pwd_hash) = row else {
     return json_error(StatusCode::UNAUTHORIZED, "invalid_token", "账号不存在或已失效");
   };
-  if !verify_password(&req.old_password, &pwd_hash) {
+  let verified = match verify_password_async(&state.hash_sem, req.old_password.clone(), pwd_hash).await {
+    Ok(ok) => ok,
+    Err(resp) => return resp,
+  };
+  if !verified {
+    state.record_rate_hit(&rate_key);
+    eprintln!("[audit] change-password failed (bad old password) user={}", authed.username);
     return json_error(StatusCode::BAD_REQUEST, "invalid_old_password", "原密码不正确");
   }
-  let new_hash = hash_password(&new_password);
-  if conn
-    .execute(
-      "UPDATE users SET password_hash = ?1 WHERE id = ?2",
-      params![new_hash, authed.user_id],
-    )
-    .is_err()
-  {
-    return json_error(StatusCode::INTERNAL_SERVER_ERROR, "db_write", "修改密码失败");
-  }
-  // 改密后其他设备全部下线（保留当前设备）
-  let revoked: Vec<String> = {
-    let mut stmt = match conn.prepare(
-      "SELECT id FROM devices WHERE user_id = ?1 AND id != ?2",
-    ) {
-      Ok(s) => s,
-      Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "db_query", "查询设备失败"),
-    };
-    let rows = stmt.query_map(params![authed.user_id, authed.device_id], |r| r.get::<_, String>(0));
-    match rows {
-      Ok(m) => m.flatten().collect(),
-      Err(_) => Vec::new(),
-    }
+  state.clear_rate_bucket(&rate_key);
+  let new_hash = match hash_password_async(&state.hash_sem, new_password).await {
+    Ok(h) => h,
+    Err(resp) => return resp,
   };
-  let _ = conn.execute(
-    "DELETE FROM devices WHERE user_id = ?1 AND id != ?2",
-    params![authed.user_id, authed.device_id],
-  );
-  drop(conn);
+  let revoked: Vec<String> = {
+    let mut conn = match state.db.lock() {
+      Ok(c) => c,
+      Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "db_lock", "服务繁忙"),
+    };
+    let tx = match conn.transaction_with_behavior(TransactionBehavior::Immediate) {
+      Ok(t) => t,
+      Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "db_tx", "事务开启失败"),
+    };
+    if tx
+      .execute(
+        "UPDATE users SET password_hash = ?1 WHERE id = ?2",
+        params![new_hash, authed.user_id],
+      )
+      .is_err()
+    {
+      return json_error(StatusCode::INTERNAL_SERVER_ERROR, "db_write", "修改密码失败");
+    }
+    let revoked_list: Vec<String> = {
+      let mut stmt = match tx.prepare(
+        "SELECT id FROM devices WHERE user_id = ?1 AND id != ?2",
+      ) {
+        Ok(s) => s,
+        Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "db_query", "查询设备失败"),
+      };
+      let rows = stmt.query_map(params![authed.user_id, authed.device_id], |r| {
+        r.get::<_, String>(0)
+      });
+      match rows {
+        Ok(m) => m.flatten().collect(),
+        Err(_) => Vec::new(),
+      }
+    };
+    if tx
+      .execute(
+        "DELETE FROM devices WHERE user_id = ?1 AND id != ?2",
+        params![authed.user_id, authed.device_id],
+      )
+      .is_err()
+    {
+      return json_error(StatusCode::INTERNAL_SERVER_ERROR, "db_write", "清理旧设备会话失败");
+    }
+    if tx.commit().is_err() {
+      return json_error(StatusCode::INTERNAL_SERVER_ERROR, "db_commit", "提交失败");
+    }
+    revoked_list
+  };
   for dev in &revoked {
     state.disconnect_device(&authed.user_id, dev);
   }
+  eprintln!(
+    "[audit] password changed user={} revoked_devices={}",
+    authed.username,
+    revoked.len()
+  );
   Json(json!({ "ok": true, "revokedDeviceCount": revoked.len() })).into_response()
 }
 
@@ -896,7 +1109,7 @@ async fn reset_e2ee_handler(State(state): State<Arc<AppState>>, headers: HeaderM
       Ok(c) => c,
       Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "db_lock", "服务繁忙"),
     };
-    let tx = match conn.transaction() {
+    let tx = match conn.transaction_with_behavior(TransactionBehavior::Immediate) {
       Ok(t) => t,
       Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "db_tx", "事务开启失败"),
     };
@@ -916,7 +1129,8 @@ async fn reset_e2ee_handler(State(state): State<Arc<AppState>>, headers: HeaderM
       return json_error(StatusCode::INTERNAL_SERVER_ERROR, "db_commit", "提交失败");
     }
   }
-  let _ = std::fs::remove_dir_all(state.blobs_dir.join(&authed.user_id));
+  let _ = tokio::fs::remove_dir_all(state.blobs_dir.join(&authed.user_id)).await;
+  eprintln!("[audit] e2ee reset user={} device={}", authed.username, authed.device_id);
   let notify = json!({
     "type": "e2ee_reset",
     "sourceDeviceId": authed.device_id,
@@ -1264,18 +1478,13 @@ async fn get_events_handler(
   .into_response()
 }
 
-#[derive(Deserialize)]
-struct WsQuery {
-  token: Option<String>,
-}
-
 async fn ws_handler(
   State(state): State<Arc<AppState>>,
   headers: HeaderMap,
-  Query(query): Query<WsQuery>,
   ws: WebSocketUpgrade,
 ) -> Response {
-  let authed = match authenticate_request(&state, &headers, query.token.as_deref()) {
+  // 安全策略：仅接受 Authorization: Bearer 鉴权，禁用 URL ?token= 查询参数（避免令牌落入反代日志）。
+  let authed = match authenticate_request(&state, &headers, None) {
     Ok(a) => a,
     Err(resp) => return resp,
   };
@@ -1284,10 +1493,15 @@ async fn ws_handler(
 
 async fn handle_ws_socket(state: Arc<AppState>, authed: AuthedDevice, socket: WebSocket) {
   let conn_id = state.next_conn_id.fetch_add(1, Ordering::SeqCst);
-  let (tx, mut rx) = mpsc::unbounded_channel::<WsOutbound>();
+  let (tx, mut rx) = mpsc::channel::<WsOutbound>(WS_OUTBOUND_QUEUE_CAP);
 
   if let Ok(mut clients) = state.ws_clients.lock() {
-    clients.entry(authed.user_id.clone()).or_default().push(WsClientHandle {
+    let list = clients.entry(authed.user_id.clone()).or_default();
+    if list.len() >= MAX_WS_CONNS_PER_USER {
+      let oldest = list.remove(0);
+      let _ = oldest.tx.try_send(WsOutbound::Close);
+    }
+    list.push(WsClientHandle {
       conn_id,
       device_id: authed.device_id.clone(),
       tx: tx.clone(),
@@ -1327,7 +1541,7 @@ async fn handle_ws_socket(state: Arc<AppState>, authed: AuthedDevice, socket: We
     "snapshotRevision": snapshot_revision,
   })
   .to_string();
-  let _ = tx.send(WsOutbound::Text(welcome));
+  let _ = tx.try_send(WsOutbound::Text(welcome));
 
   let (mut ws_tx, mut ws_rx) = socket.split();
   let write_task = tokio::spawn(async move {
@@ -1352,7 +1566,7 @@ async fn handle_ws_socket(state: Arc<AppState>, authed: AuthedDevice, socket: We
         if let Ok(val) = serde_json::from_str::<Value>(&txt) {
           if val.get("type").and_then(|v| v.as_str()) == Some("ping") {
             let pong = json!({ "type": "pong", "ts": now_ms() }).to_string();
-            let _ = tx.send(WsOutbound::Text(pong));
+            let _ = tx.try_send(WsOutbound::Text(pong));
           }
         }
       }

@@ -1438,11 +1438,19 @@ impl SelfHostedRealtimeRuntime {
                           });
                         }
                       }
-                      "welfare_refresh" => {
-                        use tauri::Emitter as _;
-                        let reason = val.get("reason").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                        let _ = app.emit("welfare-refresh", reason);
+                      "e2ee_reset" => {
+                        let source_dev = val.get("sourceDeviceId").and_then(|v| v.as_str()).unwrap_or("");
+                        if source_dev != local_device_id {
+                          let mgr_pull = Arc::clone(&mgr);
+                          let app_pull = app.clone();
+                          tauri::async_runtime::spawn(async move {
+                            // 其他设备重置了 E2EE 口令：立即拉取远端快照以触发口令校验与同步暂停提示，
+                            // 避免本机继续用旧口令推送事件导致密文错乱。
+                            mgr_pull.run_cloud_auto_pull(&app_pull, false).await;
+                          });
+                        }
                       }
+                      "welfare_refresh" => {}
                       _ => {}
                     }
                   }

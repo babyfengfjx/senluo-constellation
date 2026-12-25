@@ -1210,6 +1210,9 @@ pub fn detect_sensitive_file_path(path: &std::path::Path) -> Option<&'static str
       ".azure" => return Some("Azure 凭据目录"),
       ".docker" => return Some("Docker 凭据目录"),
       "keychains" => return Some("系统钥匙串目录"),
+      "com.senluo.constellation"
+      | "com.diehao.accountmanager"
+      | "com.ldjx.accountmanager" => return Some("应用本地凭据数据目录"),
       _ => {}
     }
   }
@@ -1220,6 +1223,16 @@ pub fn detect_sensitive_file_path(path: &std::path::Path) -> Option<&'static str
     || normalized.ends_with("etc/sudoers")
   {
     return Some("系统敏感权限文件");
+  }
+  if normalized.contains("google/chrome")
+    || normalized.contains("microsoft/edge")
+    || normalized.contains("brave-browser")
+    || normalized.contains("mozilla/firefox")
+    || normalized.contains("/chromium/")
+    || normalized.contains("microsoft/protect")
+    || normalized.contains("microsoft/credentials")
+  {
+    return Some("浏览器或系统凭据目录");
   }
 
   if let Some(fname) = path
@@ -1240,6 +1253,16 @@ pub fn detect_sensitive_file_path(path: &std::path::Path) -> Option<&'static str
         | "credentials.json"
         | "login data"
         | "cookies"
+        | "accounts.db"
+        | "accounts.db-wal"
+        | "accounts.db-shm"
+        | "accounts.json"
+        | "accounts.json.bak"
+        | "dot_oauth.json"
+        | "local state"
+        | "web data"
+        | "key4.db"
+        | "logins.json"
     ) {
       return Some("敏感凭据或密钥文件");
     }
@@ -1279,7 +1302,19 @@ pub fn classify_tool_risk(name: &str, args: &Value) -> DesktopToolRisk {
       }
     }
     "desktop_shell" => DesktopToolRisk::HighRisk,
-    "desktop_mouse" | "desktop_keyboard" | "desktop_open" => DesktopToolRisk::Gui,
+    "desktop_open" => {
+      let target = args
+        .get("target")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("");
+      if target.starts_with("https://") && !target.contains(char::is_whitespace) {
+        DesktopToolRisk::Gui
+      } else {
+        DesktopToolRisk::HighRisk
+      }
+    }
+    "desktop_mouse" | "desktop_keyboard" => DesktopToolRisk::Gui,
     _ => DesktopToolRisk::HighRisk,
   }
 }
@@ -2464,6 +2499,22 @@ $title = if ($win) {{ [string]$win.Current.Name }} else {{ '' }}
           .map(str::trim)
           .filter(|s| !s.is_empty())
           .ok_or_else(|| "打开目标不能为空".to_string())?;
+        let lower_target = target.to_ascii_lowercase();
+        if target.starts_with("\\\\") || target.starts_with("//") {
+          return Err("安全策略拒绝打开远程 UNC/网络共享路径".to_string());
+        }
+        if target.contains("://") {
+          if !(lower_target.starts_with("https://") || lower_target.starts_with("http://")) {
+            return Err("安全策略仅允许通过 desktop_open 打开 HTTP/HTTPS 链接".to_string());
+          }
+        } else if lower_target.starts_with("ms-msdt:")
+          || lower_target.starts_with("search-ms:")
+          || lower_target.starts_with("javascript:")
+          || lower_target.starts_with("vbscript:")
+          || lower_target.starts_with("file:")
+        {
+          return Err("安全策略拒绝打开高危 URI 协议".to_string());
+        }
         #[cfg(target_os = "macos")]
         {
           if !target.contains("://") && !target.starts_with('/') && !target.starts_with('~') {
@@ -2522,6 +2573,33 @@ $title = if ($win) {{ [string]$win.Current.Name }} else {{ '' }}
           .filter(|s| !s.is_empty())
           .ok_or_else(|| "文件路径不能为空".to_string())?;
         let path = expand_user_path(raw_path);
+        if let Some(reason) = detect_sensitive_file_path(&path) {
+          return Err(format!(
+            "安全策略拒绝访问敏感凭据路径（{reason}）：{}",
+            path.display()
+          ));
+        }
+        if let Ok(canonical) = std::fs::canonicalize(&path) {
+          if let Some(reason) = detect_sensitive_file_path(&canonical) {
+            return Err(format!(
+              "安全策略拒绝访问敏感凭据路径（{reason}）：{}",
+              canonical.display()
+            ));
+          }
+        } else if let Some(parent) = path.parent() {
+          if let Ok(canon_parent) = std::fs::canonicalize(parent) {
+            let candidate = path
+              .file_name()
+              .map(|f| canon_parent.join(f))
+              .unwrap_or(canon_parent);
+            if let Some(reason) = detect_sensitive_file_path(&candidate) {
+              return Err(format!(
+                "安全策略拒绝访问敏感凭据路径（{reason}）：{}",
+                candidate.display()
+              ));
+            }
+          }
+        }
         match action {
           "list" => {
             let rd = std::fs::read_dir(&path)

@@ -6,6 +6,10 @@ use tauri::AppHandle;
 use tauri::Emitter;
 use url::Url;
 
+const LATEST_MANIFEST_URL: &str =
+  "https://github.com/babyfengfjx/senluo-constellation/releases/latest/download/latest.json";
+const ALLOWED_GITHUB_RELEASE_PREFIX: &str =
+  "/babyfengfjx/senluo-constellation/releases/download/";
 const RELEASES_PAGE_URL: &str =
   "https://github.com/babyfengfjx/senluo-constellation/releases";
 const RAW_SERVER_URL: &str = match option_env!("SENLUO_SERVER_URL") {
@@ -216,12 +220,27 @@ fn is_newer_version(current: &str, latest: &str) -> bool {
   c.is_prerelease && !l.is_prerelease
 }
 
-fn is_allowed_github_host(host: &str) -> bool {
+fn is_allowed_github_release_url(url: &Url) -> bool {
+  let Some(host) = url.host_str() else {
+    return false;
+  };
+  host.eq_ignore_ascii_case("github.com")
+    && url.path().starts_with(ALLOWED_GITHUB_RELEASE_PREFIX)
+}
+
+#[cfg(desktop)]
+fn is_allowed_redirect_download_url(url: &Url) -> bool {
+  if url.scheme() != "https" && !is_allowed_http_loopback(url) {
+    return false;
+  }
+  let Some(host) = url.host_str() else {
+    return false;
+  };
   let lower = host.to_ascii_lowercase();
-  lower == "github.com"
-    || lower.ends_with(".github.com")
-    || lower == "githubusercontent.com"
-    || lower.ends_with(".githubusercontent.com")
+  is_allowed_github_release_url(url)
+    || lower == "release-assets.githubusercontent.com"
+    || lower == "objects.githubusercontent.com"
+    || is_allowed_server_host(host)
 }
 
 fn validate_download_url(raw: &str) -> Result<Url, String> {
@@ -230,8 +249,8 @@ fn validate_download_url(raw: &str) -> Result<Url, String> {
     return Err("仅允许通过 HTTPS 下载更新包".to_string());
   }
   let host = parsed.host_str().ok_or_else(|| "更新地址缺少主机名".to_string())?;
-  if !is_allowed_github_host(host) && !is_allowed_server_host(host) {
-    return Err(format!("不支持的更新源主机: {host}"));
+  if !is_allowed_github_release_url(&parsed) && !is_allowed_server_host(host) {
+    return Err(format!("不支持的更新源地址: {host}"));
   }
   Ok(parsed)
 }
@@ -410,7 +429,11 @@ async fn fetch_server_min_version_policy(
     Some(v) => v,
     None => "",
   };
-  if !PRO_PK.trim().is_empty() {
+  // 安全策略：未配置签名公钥时默认忽略远端强更策略（fail-closed），避免无签名策略锁死客户端。
+  if PRO_PK.trim().is_empty() {
+    return None;
+  }
+  {
     use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
     use base64::Engine;
     use ed25519_dalek::{Signature, Verifier, VerifyingKey};
@@ -554,7 +577,7 @@ pub async fn check_for_updates(app: &AppHandle) -> Result<UpdateCheckResult, Str
   let current_version = app.package_info().version.to_string();
   let user_agent = format!("senluo-constellation/{current_version}");
 
-  // 仅向自建服务检查更新；上游 GitHub Release / API 检查已移除。
+  // 优先尝试自建服务 /v1/releases/latest（若服务端实现了代理），否则拉取本仓库 GitHub Releases latest.json。
   if let Some(srv_url) = server_releases_url() {
     if let Ok((200..=299, body)) =
       fetch_text_with_status(app, &srv_url, &user_agent, Some("application/json")).await
@@ -568,6 +591,17 @@ pub async fn check_for_updates(app: &AppHandle) -> Result<UpdateCheckResult, Str
             return Ok(enrich_update_result(app, &user_agent, res).await);
           }
         }
+      }
+    }
+  }
+
+  if let Ok((200..=299, body)) =
+    fetch_text_with_status(app, LATEST_MANIFEST_URL, &user_agent, Some("application/json")).await
+  {
+    if let Ok(manifest) = serde_json::from_str::<LatestManifest>(&body) {
+      let platform_key = crate::platform::current_platform_name();
+      if let Some(res) = manifest_to_update_result(app, &current_version, platform_key, manifest) {
+        return Ok(enrich_update_result(app, &user_agent, res).await);
       }
     }
   }
@@ -639,15 +673,14 @@ async fn download_to_updates_cache(
   std::fs::create_dir_all(&updates_dir).map_err(|e| format!("创建更新目录失败: {e}"))?;
 
   let dest_path = updates_dir.join(filename);
-  let expected_hex = extract_sha256_digest(expected_sha256);
+  let want = extract_sha256_digest(expected_sha256)
+    .ok_or_else(|| "更新清单缺少有效的 SHA-256 校验值，已拒绝下载安装".to_string())?;
 
-  if let Some(ref want) = expected_hex {
-    if dest_path.is_file() {
-      if let Ok(actual) = compute_file_sha256_hex(&dest_path) {
-        if actual == *want {
-          let len = std::fs::metadata(&dest_path).map(|m| m.len()).unwrap_or(0);
-          return Ok((dest_path, len));
-        }
+  if dest_path.is_file() {
+    if let Ok(actual) = compute_file_sha256_hex(&dest_path) {
+      if actual == want {
+        let len = std::fs::metadata(&dest_path).map(|m| m.len()).unwrap_or(0);
+        return Ok((dest_path, len));
       }
     }
   }
@@ -664,8 +697,8 @@ async fn download_to_updates_cache(
     .await
     .map_err(|e| format!("下载更新包失败: {e}"))?;
 
-  if resp.url().scheme() != "https" {
-    return Err("下载响应重定向到了非 HTTPS 地址".to_string());
+  if !is_allowed_redirect_download_url(resp.url()) {
+    return Err("下载响应重定向到了不受信任的地址".to_string());
   }
   if !resp.status().is_success() {
     return Err(format!("下载更新包失败（HTTP {}）", resp.status().as_u16()));
@@ -715,11 +748,9 @@ async fn download_to_updates_cache(
   );
 
   let actual_hex = format!("{:x}", hasher.finalize());
-  if let Some(want) = expected_hex {
-    if actual_hex != want {
-      let _ = std::fs::remove_file(&part_path);
-      return Err("更新包 SHA-256 校验失败，请重试".to_string());
-    }
+  if actual_hex != want {
+    let _ = std::fs::remove_file(&part_path);
+    return Err("更新包 SHA-256 校验失败，请重试".to_string());
   }
 
   if dest_path.exists() {
@@ -1024,11 +1055,12 @@ pub async fn download_and_install_update(
 
   #[cfg(target_os = "android")]
   {
-    let sha = extract_sha256_digest(req.sha256.as_deref());
+    let sha = extract_sha256_digest(req.sha256.as_deref())
+      .ok_or_else(|| "更新清单缺少有效的 SHA-256 校验值，已拒绝下载安装".to_string())?;
     let res = crate::platform::mobile::download_and_install_apk(
       app,
       validated_url.as_str(),
-      sha.as_deref(),
+      Some(sha.as_str()),
       &filename,
       &user_agent,
     )
@@ -1547,7 +1579,7 @@ mod tests {
 
     let fb = fallback_special_thanks();
     assert_eq!(fb.title, "特别感谢");
-    assert_eq!(fb.source, "fallback");
+    assert_eq!(fb.source, "local");
 
     let wrapped = serde_json::json!({
       "ok": true,

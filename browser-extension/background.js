@@ -1015,10 +1015,13 @@ async function handleServerMessage(msg) {
 
   if (type === "request_snapshot") {
     const requestId = msg.requestId;
-    const reqTaskId = msg.taskId;
+    const reqTaskId = typeof msg.taskId === "string" ? msg.taskId.trim() : "";
     if (
-      (reqTaskId && cancelledTaskIds.has(reqTaskId)) ||
-      (reqTaskId && (!activeTask || activeTask.taskId !== reqTaskId || activeTask.status === "cancelled"))
+      !reqTaskId ||
+      cancelledTaskIds.has(reqTaskId) ||
+      !activeTask ||
+      activeTask.taskId !== reqTaskId ||
+      activeTask.status === "cancelled"
     ) {
       sendWs({
         type: "snapshot_result",
@@ -1611,6 +1614,20 @@ async function readGoogleCookiesForTab(tab) {
   return Array.from(dedup.values());
 }
 
+let activeGeminiLoginSession = null;
+const GEMINI_LOGIN_SESSION_TTL_MS = 10 * 60 * 1000;
+
+function isAllowedGeminiLoginUrl(rawUrl) {
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol !== "https:") return false;
+    const h = u.hostname.toLowerCase();
+    return h === "accounts.google.com" || h === "gemini.google.com";
+  } catch {
+    return false;
+  }
+}
+
 async function handleGeminiBridgeRpc(msg) {
   const requestId = String(msg?.requestId || "");
   if (!requestId) return;
@@ -1620,6 +1637,15 @@ async function handleGeminiBridgeRpc(msg) {
       const targetUrl = String(
         msg.url || "https://accounts.google.com/AccountChooser?continue=https%3A%2F%2Fgemini.google.com%2Fapp"
       );
+      if (!isAllowedGeminiLoginUrl(targetUrl)) {
+        sendWs({
+          type: "gemini_rpc_result",
+          requestId,
+          ok: false,
+          error: "Blocked disallowed Gemini login URL",
+        });
+        return;
+      }
       let winId;
       try {
         const lastWin = await chrome.windows.getLastFocused({ windowTypes: ["normal"] });
@@ -1628,6 +1654,12 @@ async function handleGeminiBridgeRpc(msg) {
       const createOpts = { url: targetUrl, active: true };
       if (winId != null) createOpts.windowId = winId;
       const tab = await chrome.tabs.create(createOpts);
+      if (tab?.id != null) {
+        activeGeminiLoginSession = {
+          tabId: tab.id,
+          expiresAt: Date.now() + GEMINI_LOGIN_SESSION_TTL_MS,
+        };
+      }
       if (tab?.windowId != null) {
         chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
       }
@@ -1650,23 +1682,39 @@ async function handleGeminiBridgeRpc(msg) {
 
   if (msg.type === "gemini_poll_login") {
     try {
+      if (!activeGeminiLoginSession || Date.now() > activeGeminiLoginSession.expiresAt) {
+        activeGeminiLoginSession = null;
+        sendWs({
+          type: "gemini_rpc_result",
+          requestId,
+          ok: false,
+          error: "No active Gemini login session",
+        });
+        return;
+      }
+      const expectedTabId = activeGeminiLoginSession.tabId;
+      if (typeof msg.tabId === "number" && msg.tabId !== expectedTabId) {
+        sendWs({
+          type: "gemini_rpc_result",
+          requestId,
+          ok: false,
+          error: "Gemini login tab mismatch",
+        });
+        return;
+      }
       let tab = null;
-      if (typeof msg.tabId === "number") {
-        try {
-          tab = await chrome.tabs.get(msg.tabId);
-        } catch {
-          sendWs({
-            type: "gemini_rpc_result",
-            requestId,
-            ok: true,
-            ready: false,
-            tabClosed: true,
-          });
-          return;
-        }
-      } else {
-        const tabs = await chrome.tabs.query({ url: "https://gemini.google.com/*" });
-        tab = tabs.find((t) => t.active) || tabs[tabs.length - 1] || null;
+      try {
+        tab = await chrome.tabs.get(expectedTabId);
+      } catch {
+        activeGeminiLoginSession = null;
+        sendWs({
+          type: "gemini_rpc_result",
+          requestId,
+          ok: true,
+          ready: false,
+          tabClosed: true,
+        });
+        return;
       }
 
       if (!tab || !isGeminiPageUrl(tab.url)) {
@@ -1694,6 +1742,7 @@ async function handleGeminiBridgeRpc(msg) {
         return;
       }
 
+      activeGeminiLoginSession = null;
       sendWs({
         type: "gemini_rpc_result",
         requestId,
