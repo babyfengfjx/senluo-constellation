@@ -5859,6 +5859,49 @@ pub fn configure_windows_manager_webview_background(webview: &tauri::Webview) {
 }
 
 #[cfg(windows)]
+pub fn configure_windows_webview_color_scheme(webview: &tauri::Webview, effective_dark: bool) {
+  let _ = webview.with_webview(move |pwv| unsafe {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+      ICoreWebView2Controller2, ICoreWebView2_13, COREWEBVIEW2_COLOR,
+      COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK, COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT,
+    };
+    use windows::core::Interface;
+
+    let controller = pwv.controller();
+    if let Ok(controller2) = controller.cast::<ICoreWebView2Controller2>() {
+      let color = if effective_dark {
+        COREWEBVIEW2_COLOR {
+          A: 255,
+          R: 15,
+          G: 20,
+          B: 31,
+        }
+      } else {
+        COREWEBVIEW2_COLOR {
+          A: 255,
+          R: 255,
+          G: 255,
+          B: 255,
+        }
+      };
+      let _ = controller2.SetDefaultBackgroundColor(color);
+    }
+    if let Ok(core) = controller.CoreWebView2() {
+      if let Ok(core13) = core.cast::<ICoreWebView2_13>() {
+        if let Ok(profile) = core13.Profile() {
+          let scheme = if effective_dark {
+            COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK
+          } else {
+            COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT
+          };
+          let _ = profile.SetPreferredColorScheme(scheme);
+        }
+      }
+    }
+  });
+}
+
+#[cfg(windows)]
 pub fn attach_windows_manager_recovery(
   webview: &tauri::Webview,
   sw_flag_path: std::path::PathBuf,

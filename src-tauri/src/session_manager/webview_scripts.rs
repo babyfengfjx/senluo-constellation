@@ -2154,7 +2154,7 @@ pub(super) const IDENTITY_PROBE_JS: &str = r#"(() => {
     const path = (location.pathname || '').toLowerCase();
     const isWebOnlyHost = [
       'deepseek.com', 'workbuddy.cn', 'workbuddy.ai', 'today.ai', 'qwenwork.cn',
-      'kimi.com', 'kimi.ai', 'moonshot.cn', 'copilot.microsoft.com', 'gemini.google.com'
+      'kimi.com', 'kimi.ai', 'moonshot.cn', 'copilot.microsoft.com', 'gemini.google.com', 'chatgpt.com'
     ].some((d) => host === d || host.endsWith('.' + d));
     const isPrimary =
       host === 'muse.ai' || host.endsWith('.muse.ai') ||
@@ -2323,7 +2323,7 @@ pub(super) const IDENTITY_PROBE_JS: &str = r#"(() => {
     };
     const isDomLoginSuspected =
       (!hasChatComposer && !/^\/(settings|profile|account)\b/.test(path) && (hasVisibleLoginInput() || hasFocusedInput)) ||
-      (!hasChatComposer && /登录或创建账户|登录\s*Muse|Log in to Muse|使用其他账户|Use another account|Log in or sign up|Sign in to|登录以继续|通过 Google 继续|Continue with Google|通过 Apple 继续|Continue with Apple|Continue with email|使用邮箱继续|输入验证码|验证码|verification code|enter the code|enter code|check your email|检查你的邮箱|手机号或邮箱/i.test(getBodyText()));
+      (!hasChatComposer && /登录或创建账户|登录\s*Muse|Log in to Muse|使用其他账户|Use another account|Log in or sign up|Sign in to|登录以继续|通过 Google 继续|Continue with Google|通过 Apple 继续|Continue with Apple|Continue with email|使用邮箱继续|输入验证码|验证码|verification code|enter the code|enter code|check your email|检查你的邮箱|手机号或邮箱|立即登录|扫码登录|微信登录|手机号登录|账号密码登录/i.test(getBodyText()));
     if (isDomLoginSuspected) {
       if (host.endsWith('muse.ai')) {
         const acMuse = window.__maamAuthCheck;
@@ -3063,7 +3063,66 @@ pub(super) const IDENTITY_PROBE_JS: &str = r#"(() => {
         window.__maamEmailScanAt = emailNow;
       }
     }
-    const displayName = (window.__maamApiName || window.__maamNextFName || '').trim();
+    let webOnlyName = '';
+    let localStorageDump = null;
+    if (isWebOnlyHost) {
+      try {
+        const badWebName = /^(?:DeepSeek|WorkBuddy|Today|Kimi|Copilot|ChatGPT|Gemini|千问办公|千问|新对话|开启新对话|新建任务|新建|发现|资料库|设置|登录|注册|Sign in|Log in|New chat|Settings|Upgrade|Plus|Pro|Free)$/i;
+        const nameKeyRe = /"(?:nickName|nickname|nick_name|displayName|display_name|userName|username|user_name|screen_name|screenName|fullName|full_name|realName|name)"\s*:\s*"([^"\\]{2,48})"/;
+        for (let i = 0; i < localStorage.length && !webOnlyName; i++) {
+          const k = localStorage.key(i);
+          if (!k || k.startsWith('__maam_')) continue;
+          const v = localStorage.getItem(k) || '';
+          if (v.length < 4 || v.length > 16000) continue;
+          if (/user|profile|account|auth|member|login/i.test(k) || v.includes('nickname') || v.includes('nickName') || v.includes('displayName') || v.includes('userName')) {
+            const nm = v.match(nameKeyRe);
+            if (nm && nm[1]) {
+              const cand = nm[1].trim();
+              if (cand.length >= 2 && cand.length <= 48 && !/^https?:\/\//i.test(cand) && !badWebName.test(cand)) {
+                webOnlyName = cand;
+              }
+            }
+          }
+        }
+        if (!webOnlyName) {
+          const profileNodes = document.querySelectorAll('aside button, nav button, [class*="sidebar" i] [class*="user" i], [class*="sidebar" i] [class*="profile" i], [class*="avatar" i]');
+          for (const el of profileNodes) {
+            const r = el.getBoundingClientRect();
+            if (r.width < 24 || r.height < 18 || r.top < window.innerHeight * 0.55 || r.left > 340) continue;
+            const txt = ((el.innerText || el.textContent || '') + '').replace(/\s+/g, ' ').trim();
+            if (txt.length >= 2 && txt.length <= 40 && !badWebName.test(txt) && !/^\d+$/.test(txt) && !txt.includes('\n')) {
+              webOnlyName = txt;
+              break;
+            }
+          }
+        }
+        const lsNow = Date.now();
+        if (!window.__maamLsSnapAt || lsNow - window.__maamLsSnapAt > 20000) {
+          const entries = {};
+          let totalBytes = 0;
+          let count = 0;
+          for (let i = 0; i < localStorage.length && count < 64; i++) {
+            const k = localStorage.key(i);
+            if (!k || k.startsWith('__maam_')) continue;
+            const v = localStorage.getItem(k);
+            if (typeof v !== 'string' || v.length > 16384) continue;
+            if (totalBytes + k.length + v.length > 98304) continue;
+            entries[k] = v;
+            totalBytes += k.length + v.length;
+            count += 1;
+          }
+          if (count > 0 && location.origin && location.origin.startsWith('https://')) {
+            const sig = count + ':' + totalBytes + ':' + Object.keys(entries).sort().join(',');
+            window.__maamLsSnapAt = lsNow;
+            if (window.__maamLsLastSig !== sig) {
+              window.__maamLsLastSig = sig;
+              localStorageDump = { origin: location.origin, updatedAtMs: lsNow, entries };
+            }
+          }
+        }
+      } catch (_) {}
+    }
+    const displayName = (window.__maamApiName || window.__maamNextFName || webOnlyName || '').trim();
     const videoLimitHit = (location.hostname || '').endsWith('muse.ai') &&
       /你已达到每周视频生成数量上限|立即升级即可创建更多视频|reached your weekly video generation limit|weekly video generation limit/i.test(getBodyText());
     return JSON.stringify({
@@ -3079,7 +3138,8 @@ pub(super) const IDENTITY_PROBE_JS: &str = r#"(() => {
       quotaPct: quota.pct,
       quotaDetail: quota.detail || null,
       pendingHotkey,
-      videoLimitHit
+      videoLimitHit,
+      localStorageDump
     });
   } catch (_) {
     return JSON.stringify({ auth: false, loggedOut: false, staleSession: false, pageError: '', typed: '', email: '', displayName: '', avatar: '', quotaText: '', quotaPct: null, quotaDetail: null, pendingHotkey: null });

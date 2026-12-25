@@ -2359,6 +2359,7 @@ const PROVIDER_LOGOS: Record<string, ProviderLogoSpec> = {
   dot: { src: "/logos/dot.png", fullBleed: false },
   gemini: { src: "/logos/gemini.png", fullBleed: false },
   copilot: { src: "/logos/copilot.ico", fullBleed: false },
+  chatgpt: { src: "/logos/chatgpt.png", fullBleed: true },
   today: { src: "/logos/today.png", fullBleed: true },
   workbuddy: { src: "/logos/workbuddy.svg", fullBleed: true },
   qwenwork: { src: "/logos/qwenwork.png", fullBleed: true },
@@ -4445,10 +4446,16 @@ function toggleDesktopCollapsedGroup(groupKey: string): void {
 
 type AccountPresenceState = "online" | "low" | "limited" | "offline" | "unknown";
 
-const WEB_ONLY_BUILTIN_PROVIDER_IDS = new Set(["today", "workbuddy", "qwenwork", "deepseek", "kimi", "copilot", "gemini", "instinct", "grok"]);
-
 function isCustomProviderId(providerId: string): boolean {
-  return providerId.startsWith("custom-") || WEB_ONLY_BUILTIN_PROVIDER_IDS.has(providerId);
+  return providerId.startsWith("custom-");
+}
+
+function applyDynamicBarWidths(container: ParentNode): void {
+  container.querySelectorAll<HTMLElement>("[data-bar-pct]").forEach((el) => {
+    const raw = Number(el.dataset.barPct);
+    const pct = Number.isFinite(raw) ? Math.max(0, Math.min(100, raw)) : 0;
+    el.style.width = `${pct}%`;
+  });
 }
 
 function resolveAccountPresence(
@@ -4690,7 +4697,7 @@ function renderSidebarQuotaStrip(acc: AccountRecord, summary: SidebarQuotaSummar
   if (!summary) return "";
   const barHtml =
     summary.barPct !== null
-      ? `<span class="wx-quota-bar ${summary.tone}"><i style="width:${summary.barPct}%"></i></span>`
+      ? `<span class="wx-quota-bar ${summary.tone}"><i data-bar-pct="${summary.barPct}" style="width:${summary.barPct}%"></i></span>`
       : "";
   const resetHtml = summary.resetText
     ? `<span class="wx-quota-reset">${escapeHtml(summary.resetText)}</span>`
@@ -4820,6 +4827,7 @@ function showQuotaHoverPopover(stripEl: HTMLElement, fromRerender = false): void
   activeQuotaHoverKey = key;
   if (activeQuotaHoverHtml !== nextHtml) {
     pop.innerHTML = nextHtml;
+  applyDynamicBarWidths(pop);
     activeQuotaHoverHtml = nextHtml;
   }
 
@@ -7323,7 +7331,8 @@ function renderDesktopTopCapsuleBar(state: ManagerSnapshot): string {
           if (!loggedIn) {
             return `<button id="open-account-btn" class="glass-account-pill" title="${tHtml("登录或注册森罗星群账号")}" type="button"><span class="glass-account-icon">${ICON_ME}</span><span>${tHtml("登录")}</span></button>`;
           }
-          return `<button id="open-account-btn" class="glass-account-pill is-logged-in" title="${tHtml("管理森罗星群账号：{0}", escapeHtml(acctName))}" type="button"><span class="glass-account-avatar">${escapeHtml(initial)}</span><span class="glass-account-name">${escapeHtml(acctName)}</span>${showProUi && isPro ? `<span class="account-pro-badge">PRO</span>` : ""}</button>`;
+          const customAvatar = state.settings.userAvatarUrl?.trim() || "";
+          return `<button id="open-account-btn" class="glass-account-pill is-logged-in" title="${tHtml("管理森罗星群账号：{0}", escapeHtml(acctName))}" type="button"><span class="glass-account-avatar ${customAvatar ? "has-photo" : ""}">${customAvatar ? `<img src="${escapeHtml(customAvatar)}" alt="" draggable="false" />` : escapeHtml(initial)}</span><span class="glass-account-name">${escapeHtml(acctName)}</span>${showProUi && isPro ? `<span class="account-pro-badge">PRO</span>` : ""}</button>`;
         })()}
         <button id="sync-btn" class="glass-icon-pill ${syncInd?.dotClass === "online" ? "active" : ""}" title="${escapeHtml(syncInd ? syncInd.tooltip : t("多端加密同步"))}" type="button">${ICON_SYNC}</button>
         ${updateState.result?.hasUpdate || updateState.result?.hotUpdateAvailable || updateState.result?.graceUpdateRequired || updateState.result?.forceUpdateRequired ? `<button id="check-update-btn" class="lg-topbar-chip active" title="${tHtml("发现新版本")}" type="button">${tHtml("更新")}</button>` : ""}
@@ -10315,7 +10324,7 @@ function renderQuotaDetailPanel(
       : null;
   const barHtml =
     clamped !== null
-      ? `<div class="quota-bar-track ${status}"><div class="quota-bar-fill ${status} ${clamped > 0 ? "has-fill" : ""}" style="width:${clamped}%"></div></div>`
+      ? `<div class="quota-bar-track ${status}"><div class="quota-bar-fill ${status} ${clamped > 0 ? "has-fill" : ""}" data-bar-pct="${clamped}" style="width:${clamped}%"></div></div>`
       : `<div class="quota-compact-spacer"></div>`;
 
   const rawReset = tBackend(detail.planSubtext ?? "");
@@ -16247,6 +16256,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
 
     const uname = acct?.username || "";
     const initial = uname ? uname[0].toUpperCase() : "U";
+    const customAvatar = state.settings.userAvatarUrl?.trim() || "";
     const isPro = isEffectiveAccountPro(state);
     const showProUi = shouldShowProAccountUi(state);
     const expMs = acct?.planExpiresAtMs || proLicenseStatus?.expiresAtMs || 0;
@@ -16260,7 +16270,11 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
       <div class="${modalOverlayClass()}" role="dialog" aria-modal="true">
         <div class="modal-card account-modal-card">
           <div class="account-profile-banner">
-            <div class="account-banner-avatar">${escapeHtml(initial)}</div>
+            <label class="account-banner-avatar-wrap" title="${tHtml("点击上传或更换个人头像")}">
+              <div class="account-banner-avatar ${customAvatar ? "has-photo" : ""}">${customAvatar ? `<img src="${escapeHtml(customAvatar)}" alt="" draggable="false" />` : escapeHtml(initial)}</div>
+              <span class="account-banner-avatar-badge" aria-hidden="true">✎</span>
+              <input id="account-banner-avatar-file" type="file" accept="image/*" hidden />
+            </label>
             <div class="account-banner-main">
               <div class="account-banner-title-row">
                 <span class="account-banner-name">${escapeHtml(uname)}</span>
@@ -16273,6 +16287,10 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
               <div class="account-banner-sub">
                 ${escapeHtml(acct?.isOfficial ? t("森罗云服务") : acct?.serverUrl || "")}
                 ${showProUi && expLabel ? ` · ${tHtml("到期：{0}", expLabel)}` : ""}
+              </div>
+              <div class="account-banner-avatar-actions">
+                <label class="mini-btn" style="cursor:pointer;" for="account-banner-avatar-file">${tHtml(customAvatar ? "更换头像" : "上传头像")}</label>
+                ${customAvatar ? `<button id="account-banner-avatar-clear-btn" class="mini-btn" type="button">${tHtml("恢复默认")}</button>` : ""}
               </div>
             </div>
             <button id="account-refresh-btn" class="mini-btn" type="button" ${anyBusy ? "disabled" : ""}>${aModal.devicesBusy ? tHtml("刷新中") : tHtml("刷新")}</button>
@@ -16846,9 +16864,10 @@ function renderAccountRowHtml(
         : isLow
           ? "account-sub quota-low"
           : "account-sub";
+      const miniPct = typeof acc.quotaPercent === "number" ? Math.max(0, Math.min(100, acc.quotaPercent)) : null;
       const barHtml =
-        typeof acc.quotaPercent === "number"
-          ? `<span class="mini-quota-track"><span class="mini-quota-fill ${isEmpty ? "empty" : isLow ? "low" : ""}" style="width:${Math.max(0, Math.min(100, acc.quotaPercent))}%"></span></span>`
+        miniPct !== null
+          ? `<span class="mini-quota-track"><span class="mini-quota-fill ${isEmpty ? "empty" : isLow ? "low" : ""}" data-bar-pct="${miniPct}" style="width:${miniPct}%"></span></span>`
           : "";
       compactSubHtml = `<div class="${subClass}">${barHtml}<span class="quota-label-text">${escapeHtml(quotaLabel)}</span></div>`;
     }
@@ -17664,9 +17683,10 @@ function renderMobileMeTab(state: ManagerSnapshot): string {
               </button>
             `;
           }
+          const customAvatar = state.settings.userAvatarUrl?.trim() || "";
           return `
             <button id="open-account-btn" class="me-profile-card is-clickable" type="button">
-              <div class="me-profile-avatar">${escapeHtml(initial)}</div>
+              <div class="me-profile-avatar ${customAvatar ? "has-photo" : ""}">${customAvatar ? `<img src="${escapeHtml(customAvatar)}" alt="" draggable="false" />` : escapeHtml(initial)}</div>
               <div class="me-profile-meta">
                 <div class="me-profile-title-row">
                   <span class="me-profile-name">${escapeHtml(acctName)}</span>
@@ -19538,6 +19558,7 @@ function memberProviderTag(providerId: string): string {
   if (providerId === "deepseek") return "DeepSeek";
   if (providerId === "kimi") return "Kimi";
   if (providerId === "copilot") return "Copilot";
+  if (providerId === "chatgpt") return "ChatGPT";
   if (providerId === "api") return "API";
   if (providerId === "cli") return "CLI";
   return providerId;
@@ -21514,6 +21535,7 @@ function render(): void {
       newVideo.replaceWith(oldVideo);
     });
   }
+  applyDynamicBarWidths(root);
   hydrateCachedMediaElements();
   if (accountInputSelection) {
     const input = document.getElementById(accountInputSelection.id) as
@@ -34860,7 +34882,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   document.querySelector<HTMLInputElement>("#appearance-reduce-motion")?.addEventListener("change", (ev) => {
     updateAppearanceConfig({ reduceMotion: Boolean((ev.currentTarget as HTMLInputElement).checked) }, false);
   });
-  document.querySelector<HTMLInputElement>("#appearance-user-avatar-file")?.addEventListener("change", async (ev) => {
+  const handleUserAvatarFileChange = async (ev: Event) => {
     const file = (ev.currentTarget as HTMLInputElement).files?.[0];
     if (!file) return;
     try {
@@ -34870,15 +34892,19 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     } catch (err) {
       showInlineNotice(String(err));
     }
-  });
-  document.querySelector("#appearance-user-avatar-clear-btn")?.addEventListener("click", async () => {
+  };
+  const handleUserAvatarClear = async () => {
     try {
       acceptSnapshot(await invoke<ManagerSnapshot>("set_user_avatar", { avatarUrl: null }));
       render();
     } catch (err) {
       showInlineNotice(String(err));
     }
-  });
+  };
+  document.querySelector<HTMLInputElement>("#appearance-user-avatar-file")?.addEventListener("change", handleUserAvatarFileChange);
+  document.querySelector<HTMLInputElement>("#account-banner-avatar-file")?.addEventListener("change", handleUserAvatarFileChange);
+  document.querySelector("#appearance-user-avatar-clear-btn")?.addEventListener("click", handleUserAvatarClear);
+  document.querySelector("#account-banner-avatar-clear-btn")?.addEventListener("click", handleUserAvatarClear);
   document.querySelector<HTMLInputElement>("#appearance-perf-mode")?.addEventListener("change", (ev) => {
     updateAppearanceConfig({ performanceMode: Boolean((ev.currentTarget as HTMLInputElement).checked) }, false);
   });

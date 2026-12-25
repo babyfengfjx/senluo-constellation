@@ -509,6 +509,42 @@ pub fn builtin_site_adapters() -> Vec<SiteAdapterConfig> {
       async_agent: false,
     },
     SiteAdapterConfig {
+      id: "chatgpt".to_string(),
+      name: "ChatGPT".to_string(),
+      host_patterns: svec(&["chatgpt.com", "*.chatgpt.com", "chat.openai.com"]),
+      composer_selectors: svec(&[
+        "#prompt-textarea",
+        "div.ProseMirror[contenteditable=\"true\"]",
+        "textarea",
+      ]),
+      send_button_selectors: svec(&[
+        "button[data-testid=\"send-button\"]",
+        "button[aria-label*=\"Send\" i]",
+        "button[aria-label*=\"发送\"]",
+      ]),
+      stop_button_selectors: svec(&[
+        "button[data-testid=\"stop-button\"]",
+        "button[aria-label*=\"Stop\" i]",
+        "button[aria-label*=\"停止\"]",
+      ]),
+      message_list_selectors: svec(&["main", "[role=\"main\"]"]),
+      assistant_message_selectors: svec(&[
+        "[data-message-author-role=\"assistant\"]",
+        "article [data-message-author-role=\"assistant\"]",
+      ]),
+      new_chat_selectors: svec(&[
+        "a[data-testid=\"create-new-chat-button\"]",
+        "a[aria-label*=\"New chat\" i]",
+        "a[aria-label*=\"新聊天\"]",
+      ]),
+      new_chat_url: Some("https://chatgpt.com/".to_string()),
+      thread_url_patterns: svec(&["/c/"]),
+      transient_status_words: svec(&["Thinking", "Searching", "思考", "正在搜索"]),
+      chat_api_patterns: svec(&["/backend-api/conversation", "/backend-api/f/conversation"]),
+      prefer_enter_submit: true,
+      async_agent: false,
+    },
+    SiteAdapterConfig {
       id: "generic".to_string(),
       name: "通用适配兜底".to_string(),
       host_patterns: svec(&["*"]),

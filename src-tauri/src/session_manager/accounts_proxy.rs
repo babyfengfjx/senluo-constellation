@@ -292,7 +292,7 @@ impl SessionManager {
         }
       };
 
-      let initial_auth = if provider_id.is_web_isolated() {
+      let initial_auth = if provider_id.is_custom() {
         AuthState::Authenticated
       } else if parsed_cookie_specs.is_some() {
         AuthState::Unknown
@@ -2739,7 +2739,7 @@ impl SessionManager {
         {
           dot_protocol_mode = target.provider_id.is_dot() || target.provider_id.is_gemini();
           xiaodou_protocol_mode = target.provider_id.is_xiaodou() && target.lightweight_chat;
-          target.auth_state = if provider_id.is_web_isolated() {
+          target.auth_state = if provider_id.is_custom() {
             AuthState::Authenticated
           } else {
             AuthState::Unknown
@@ -2824,7 +2824,7 @@ impl SessionManager {
           .iter_mut()
           .find(|a| a.provider_id == key.provider_id && a.uuid == key.uuid)
         {
-          target.auth_state = if provider_id.is_web_isolated() {
+          target.auth_state = if provider_id.is_custom() {
             AuthState::Authenticated
           } else {
             AuthState::Unknown

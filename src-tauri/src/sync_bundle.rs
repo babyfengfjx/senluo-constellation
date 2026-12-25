@@ -121,6 +121,16 @@ pub struct SyncAppConfigBundle {
   pub preferences: Option<SyncAppPreferences>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncedOriginStorage {
+  pub origin: String,
+  #[serde(default)]
+  pub updated_at_ms: u64,
+  #[serde(default)]
+  pub entries: BTreeMap<String, String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncBundlePayload {
@@ -130,6 +140,8 @@ pub struct SyncBundlePayload {
   pub accounts: Vec<AccountRecord>,
   #[serde(default)]
   pub account_cookies: BTreeMap<String, Vec<ImportedCookieSpec>>,
+  #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+  pub account_local_storage: BTreeMap<String, SyncedOriginStorage>,
   #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
   pub dot_oauth_credentials: BTreeMap<String, crate::protocol_dot::DotOAuthCredentials>,
   #[serde(default)]
@@ -2649,6 +2661,7 @@ mod tests {
         video_quota_cooldown_until_ms: None,
       }],
       account_cookies: cookies,
+      account_local_storage: BTreeMap::new(),
       dot_oauth_credentials: BTreeMap::new(),
       group_chats: Vec::new(),
       external_agents: Vec::new(),

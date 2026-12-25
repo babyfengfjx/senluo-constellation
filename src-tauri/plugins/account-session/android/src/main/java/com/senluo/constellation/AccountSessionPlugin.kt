@@ -39,6 +39,7 @@ import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.customtabs.CustomTabsClient
 import androidx.browser.customtabs.CustomTabsIntent
+import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.graphics.Insets
@@ -46,6 +47,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.ProfileStore
+import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import app.tauri.annotation.Command
@@ -572,6 +574,11 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
             .apply()
         activity.runOnUiThread {
             runCatching {
+                AppCompatDelegate.setDefaultNightMode(
+                    if (dark) AppCompatDelegate.MODE_NIGHT_YES else AppCompatDelegate.MODE_NIGHT_NO
+                )
+            }
+            runCatching {
                 val window = activity.window ?: return@runCatching
                 val bgColor = if (dark) Color.parseColor("#0F141F") else Color.parseColor("#F5F7FB")
                 window.decorView.setBackgroundColor(bgColor)
@@ -581,6 +588,9 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
                     isAppearanceLightStatusBars = !dark
                     isAppearanceLightNavigationBars = !dark
                 }
+            }
+            runCatching {
+                AccountSessionCoordinator.currentActiveActivity()?.applyWebViewDarkTheme(dark)
             }
         }
         invoke.resolve(JSObject())

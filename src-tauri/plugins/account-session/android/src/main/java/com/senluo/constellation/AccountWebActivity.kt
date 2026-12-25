@@ -48,6 +48,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.app.AppCompatDelegate
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -58,6 +59,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.webkit.ProxyConfig
 import androidx.webkit.ProxyController
+import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import java.io.File
@@ -845,7 +847,7 @@ class AccountWebActivity : AppCompatActivity() {
                 if (document.readyState === 'loading') {
                   return makeLoading();
                 }
-                const loginInputs = document.querySelectorAll('input[type="email"], input[type="password"], input[autocomplete="one-time-code"], input[placeholder*="邮箱"], input[placeholder*="手机"], input[placeholder*="email" i], input[placeholder*="phone" i]');
+                const loginInputs = document.querySelectorAll('input[type="email"], input[type="password"], input[type="tel"], input[autocomplete="one-time-code"], input[placeholder*="邮箱"], input[placeholder*="手机"], input[placeholder*="验证码"], input[placeholder*="email" i], input[placeholder*="phone" i], input[placeholder*="code" i]');
                 const hasVisibleLoginInput = () => {
                   for (const inp of loginInputs) {
                     if (inp.disabled || inp.readOnly) continue;
@@ -879,13 +881,13 @@ class AccountWebActivity : AppCompatActivity() {
                     return makeLoading();
                   }
                 }
-                if (/^\/(login|signin|signup|auth|sso|verify-phone)(?:\/|$)/.test(path)) {
+                if (/^\/(login|signin|signup|auth|sso|verify-phone|sign_in|sign-in|log_in|log-in|sign_up|sign-up|passport|account\/login)(?:\/|$)/.test(path)) {
                   return makeLoggedOut();
                 }
                 const bodyText = (document.body && document.body.innerText) || '';
                 const isDomLoginSuspected =
                   (!hasChatComposer && !/^\/(settings|profile|account)\b/.test(path) && hasVisibleLoginInput()) ||
-                  (!hasChatComposer && /登录或创建账户|Log in or sign up|Sign in to|登录以继续|通过 Google 继续|Continue with Google|通过 Apple 继续|Continue with Apple/i.test(bodyText));
+                  (!hasChatComposer && /登录或创建账户|Log in or sign up|Sign in to|登录以继续|通过 Google 继续|Continue with Google|通过 Apple 继续|Continue with Apple|立即登录|扫码登录|微信登录|手机号登录|账号密码登录/i.test(bodyText));
                 if (isDomLoginSuspected) {
                   if (host.endsWith('muse.ai')) {
                     const mState = window.__maamMuseAuth || (window.__maamMuseAuth = { status: 'unknown', checkedAt: 0, inflight: false });
@@ -921,6 +923,9 @@ class AccountWebActivity : AppCompatActivity() {
                   }
                 }
                 if (document.readyState !== 'complete') {
+                  return makeLoading();
+                }
+                if (isCustom && !hasChatComposer) {
                   return makeLoading();
                 }
                 if (host === 'doubao.com' || host.endsWith('.doubao.com')) {
@@ -1196,14 +1201,31 @@ class AccountWebActivity : AppCompatActivity() {
                     if (typeof qObj.pct === 'number') qPct = qObj.pct;
                   }
                 }
+                let webDisplayName = '';
+                if (isCustom) {
+                  try {
+                    const nameKeyRe = /"(?:nickName|nickname|nick_name|displayName|display_name|userName|username|user_name|screen_name|screenName|fullName|full_name)"\s*:\s*"([^"\\]{2,48})"/;
+                    for (let i = 0; i < localStorage.length && !webDisplayName; i++) {
+                      const k = localStorage.key(i);
+                      if (!k || k.startsWith('__maam_')) continue;
+                      const v = localStorage.getItem(k) || '';
+                      if (v.length >= 4 && v.length <= 16000) {
+                        const nm = v.match(nameKeyRe);
+                        if (nm && nm[1] && !/^https?:\/\//i.test(nm[1].trim())) {
+                          webDisplayName = nm[1].trim();
+                        }
+                      }
+                    }
+                  } catch (_) {}
+                }
                 const av = extractAvatar();
                 for (const c of candidates) {
                   const clean = c.toLowerCase();
                   if (!bad.test(clean) && !clean.endsWith('@example.com') && !clean.endsWith('@sentry.io')) {
-                    return JSON.stringify({ auth: true, loggedOut: false, typed, email: clean, avatar: av, quotaText: qText, quotaPct: qPct, quotaDetail: qDetailStr });
+                    return JSON.stringify({ auth: true, loggedOut: false, typed: typed || webDisplayName, email: clean, avatar: av, quotaText: qText, quotaPct: qPct, quotaDetail: qDetailStr });
                   }
                 }
-                return JSON.stringify({ auth: true, loggedOut: false, typed, email: '', avatar: av, quotaText: qText, quotaPct: qPct, quotaDetail: qDetailStr });
+                return JSON.stringify({ auth: true, loggedOut: false, typed: typed || webDisplayName, email: '', avatar: av, quotaText: qText, quotaPct: qPct, quotaDetail: qDetailStr });
               } catch (_) {
                 return JSON.stringify({ auth: false, loggedOut: false, typed: '', email: '' });
               }
@@ -1213,11 +1235,19 @@ class AccountWebActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         AccountSessionLanguage.init(this)
+        val initialDark = isDarkUi()
+        runCatching {
+            delegate.localNightMode = if (initialDark) {
+                AppCompatDelegate.MODE_NIGHT_YES
+            } else {
+                AppCompatDelegate.MODE_NIGHT_NO
+            }
+        }
         runCatching { enableEdgeToEdge() }
         super.onCreate(savedInstanceState)
         AccountSessionCoordinator.attachActivity(this)
         buildNativeHierarchy()
-        val dark = isDarkUi()
+        val dark = initialDark
         WindowCompat.getInsetsController(window, window.decorView).apply {
             isAppearanceLightStatusBars = !dark
             isAppearanceLightNavigationBars = !dark
@@ -1770,6 +1800,9 @@ class AccountWebActivity : AppCompatActivity() {
 
                 override fun onPageFinished(view: WebView, url: String?) {
                     if (!ownsMainView(view, spec)) return
+                    if (isDarkUi()) {
+                        runCatching { view.evaluateJavascript(buildDarkModeInitScript(true), null) }
+                    }
                     runCatching { view.evaluateJavascript(BLOB_DOWNLOAD_INIT_SCRIPT, null) }
                     snapshotLegacyVaultIfNeeded(spec, url)
                     spec.desktopBridgeScript?.takeIf { it.isNotBlank() }?.let { bridgeJs ->
@@ -2393,6 +2426,69 @@ class AccountWebActivity : AppCompatActivity() {
         }
     }
 
+    fun applyWebViewDarkTheme(dark: Boolean) {
+        runOnUiThread {
+            runCatching {
+                delegate.localNightMode = if (dark) {
+                    AppCompatDelegate.MODE_NIGHT_YES
+                } else {
+                    AppCompatDelegate.MODE_NIGHT_NO
+                }
+            }
+            listOfNotNull(mainWebView, popupWebView).forEach { wv ->
+                applySingleWebViewDarkMode(wv, dark)
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun applySingleWebViewDarkMode(wv: WebView, dark: Boolean) {
+        runCatching {
+            wv.setBackgroundColor(if (dark) Color.parseColor("#0F141F") else Color.WHITE)
+        }
+        runCatching {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
+                WebSettingsCompat.setAlgorithmicDarkeningAllowed(wv.settings, dark)
+            } else if (WebViewFeature.isFeatureSupported(WebViewFeature.FORCE_DARK)) {
+                WebSettingsCompat.setForceDark(
+                    wv.settings,
+                    if (dark) WebSettingsCompat.FORCE_DARK_ON else WebSettingsCompat.FORCE_DARK_OFF,
+                )
+            }
+        }
+    }
+
+    private fun buildDarkModeInitScript(dark: Boolean): String {
+        val flag = if (dark) "true" else "false"
+        return """
+            (() => {
+              try {
+                if (window !== window.top) return;
+                window.__maamAppDark = $flag;
+                const ensureMeta = () => {
+                  const head = document.head || document.documentElement;
+                  if (!head) return;
+                  let m = document.querySelector('meta[name="color-scheme"]');
+                  if ($flag) {
+                    if (!m) {
+                      m = document.createElement('meta');
+                      m.name = 'color-scheme';
+                      head.appendChild(m);
+                    }
+                    if (!/dark/i.test(m.content || '')) {
+                      m.content = 'dark light';
+                    }
+                  }
+                };
+                ensureMeta();
+                if (document.readyState === 'loading') {
+                  document.addEventListener('DOMContentLoaded', ensureMeta, { once: true });
+                }
+              } catch (_) {}
+            })();
+        """.trimIndent()
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     private fun configureAccountWebView(
         wv: WebView,
@@ -2426,6 +2522,13 @@ class AccountWebActivity : AppCompatActivity() {
                 val cleanUa = sanitizeAndroidUserAgent(userAgentString)
                 if (cleanUa != userAgentString) {
                     userAgentString = cleanUa
+                }
+            }
+            val dark = isDarkUi()
+            applySingleWebViewDarkMode(wv, dark)
+            if (dark && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                runCatching {
+                    WebViewCompat.addDocumentStartJavaScript(wv, buildDarkModeInitScript(true), setOf("*"))
                 }
             }
             if (!isPopup && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {

@@ -32,6 +32,97 @@ fn should_reload_live_view_after_cookie_sync(
 }
 
 impl SessionManager {
+  pub(super) fn synced_local_storage_path(profile_dir: &Path) -> PathBuf {
+    profile_dir.join("synced_local_storage.json")
+  }
+
+  pub(super) fn save_synced_local_storage(
+    profile_dir: &Path,
+    storage: &crate::sync_bundle::SyncedOriginStorage,
+  ) -> Result<(), String> {
+    let parsed_origin = Url::parse(storage.origin.trim())
+      .ok()
+      .filter(|u| u.scheme() == "https" && u.host_str().is_some())
+      .map(|u| u.origin().ascii_serialization())
+      .ok_or_else(|| "无效的 localStorage 来源地址".to_string())?;
+    let mut clean_entries = std::collections::BTreeMap::new();
+    let mut total_bytes = 0usize;
+    for (k, v) in &storage.entries {
+      if clean_entries.len() >= 64 {
+        break;
+      }
+      if k.is_empty() || k.starts_with("__maam_") || k.len() > 256 || v.len() > 16384 {
+        continue;
+      }
+      if total_bytes + k.len() + v.len() > 131_072 {
+        continue;
+      }
+      total_bytes += k.len() + v.len();
+      clean_entries.insert(k.clone(), v.clone());
+    }
+    if clean_entries.is_empty() {
+      return Ok(());
+    }
+    let clean = crate::sync_bundle::SyncedOriginStorage {
+      origin: parsed_origin,
+      updated_at_ms: if storage.updated_at_ms > 0 {
+        storage.updated_at_ms
+      } else {
+        now_ms()
+      },
+      entries: clean_entries,
+    };
+    std::fs::create_dir_all(profile_dir).map_err(|e| format!("创建配置目录失败: {e}"))?;
+    let target = Self::synced_local_storage_path(profile_dir);
+    let tmp = profile_dir.join("synced_local_storage.json.tmp");
+    let data = serde_json::to_vec(&clean).map_err(|e| format!("序列化 localStorage 失败: {e}"))?;
+    std::fs::write(&tmp, &data).map_err(|e| format!("写入 localStorage 临时文件失败: {e}"))?;
+    let _ = std::fs::remove_file(&target);
+    std::fs::rename(&tmp, &target).map_err(|e| format!("保存 localStorage 快照失败: {e}"))?;
+    Ok(())
+  }
+
+  pub(super) fn load_synced_local_storage(
+    profile_dir: &Path,
+  ) -> Option<crate::sync_bundle::SyncedOriginStorage> {
+    let raw = std::fs::read(Self::synced_local_storage_path(profile_dir)).ok()?;
+    let parsed = serde_json::from_slice::<crate::sync_bundle::SyncedOriginStorage>(&raw).ok()?;
+    if parsed.origin.starts_with("https://") && !parsed.entries.is_empty() {
+      Some(parsed)
+    } else {
+      None
+    }
+  }
+
+  pub(super) fn clear_synced_local_storage(profile_dir: &Path) {
+    let _ = std::fs::remove_file(Self::synced_local_storage_path(profile_dir));
+  }
+
+  pub(super) fn build_local_storage_restore_js(profile_dir: &Path) -> Option<String> {
+    let data = Self::load_synced_local_storage(profile_dir)?;
+    let origin_json = serde_json::to_string(&data.origin).ok()?;
+    let ts_json = serde_json::to_string(&data.updated_at_ms.to_string()).ok()?;
+    let entries_json = serde_json::to_string(&data.entries).ok()?;
+    Some(format!(
+      r#"(() => {{
+  try {{
+    if (window !== window.top) return;
+    const expectedOrigin = {origin_json};
+    if (location.origin !== expectedOrigin) return;
+    const syncTs = {ts_json};
+    if (localStorage.getItem('__maam_ls_sync_ts') === syncTs) return;
+    const entries = {entries_json};
+    for (const [k, v] of Object.entries(entries)) {{
+      if (typeof k === 'string' && typeof v === 'string' && !k.startsWith('__maam_')) {{
+        try {{ localStorage.setItem(k, v); }} catch (_) {{}}
+      }}
+    }}
+    try {{ localStorage.setItem('__maam_ls_sync_ts', syncTs); }} catch (_) {{}}
+  }} catch (_) {{}}
+}})();"#,
+    ))
+  }
+
   #[allow(dead_code)]
   pub(super) fn collect_provider_cookie_urls(spec: &ProviderSpec) -> Vec<Url> {
     let mut urls = Vec::new();
@@ -313,6 +404,10 @@ impl SessionManager {
 
     let mut account_cookies: std::collections::BTreeMap<String, Vec<platform::ImportedCookieSpec>> =
       std::collections::BTreeMap::new();
+    let mut account_local_storage: std::collections::BTreeMap<
+      String,
+      crate::sync_bundle::SyncedOriginStorage,
+    > = std::collections::BTreeMap::new();
     let mut dot_oauth_credentials: std::collections::BTreeMap<
       String,
       crate::protocol_dot::DotOAuthCredentials,
@@ -330,7 +425,7 @@ impl SessionManager {
       if !spec.info.enabled {
         continue;
       }
-      if !acc.provider_id.is_custom() && acc.auth_state == AuthState::LoggedOut {
+      if !acc.provider_id.is_web_isolated() && acc.auth_state == AuthState::LoggedOut {
         continue;
       }
       let key_str = format!("{}:{}", acc.provider_id.as_str(), acc.uuid);
@@ -420,6 +515,17 @@ impl SessionManager {
       }
 
       let mut has_account_auth = false;
+      if cookie_specs.is_empty() {
+        let cached = self
+          .sync_cookie_cache
+          .lock()
+          .unwrap_or_else(|e| e.into_inner())
+          .get(&key_str)
+          .cloned();
+        if let Some(list) = cached.filter(|l| !l.is_empty()) {
+          cookie_specs = list;
+        }
+      }
       if !cookie_specs.is_empty() {
         {
           let mut cache = self
@@ -430,6 +536,14 @@ impl SessionManager {
         }
         account_cookies.insert(key_str.clone(), cookie_specs);
         has_account_auth = true;
+      }
+      if acc.provider_id.is_web_isolated() {
+        if let Some(ls) = Self::load_synced_local_storage(&profiles_root.join(&acc.uuid)) {
+          if !ls.entries.is_empty() {
+            account_local_storage.insert(key_str.clone(), ls);
+            has_account_auth = true;
+          }
+        }
       }
       if acc.provider_id.is_dot() {
         let dot_profile_dir = profiles_root.join(&acc.uuid);
@@ -449,6 +563,7 @@ impl SessionManager {
       source_platform: platform::current_platform_name().to_string(),
       accounts,
       account_cookies,
+      account_local_storage,
       dot_oauth_credentials,
       group_chats,
       external_agents,
@@ -516,6 +631,11 @@ impl SessionManager {
       AccountKey,
       PathBuf,
       crate::protocol_dot::DotOAuthCredentials,
+    )> = Vec::new();
+    let mut pending_local_storage_writes: Vec<(
+      AccountKey,
+      PathBuf,
+      crate::sync_bundle::SyncedOriginStorage,
     )> = Vec::new();
     let mut accepted_cookie_ts: HashMap<(ProviderId, String), u64> = HashMap::new();
     let was_authenticated_before_sync: HashSet<AccountKey>;
@@ -799,7 +919,7 @@ impl SessionManager {
             .get(&incoming_key_str)
             .is_some_and(|list| !list.is_empty());
           let incoming_authenticated =
-            incoming.auth_state == AuthState::Authenticated || incoming.provider_id.is_web_isolated();
+            incoming.auth_state == AuthState::Authenticated || incoming.provider_id.is_custom();
           let blocked_by_active_login = existing.auth_state != AuthState::Authenticated
             && active_login_guard_ms.is_some_and(|login_ts| {
               incoming.auth_updated_at_ms == 0 || incoming.auth_updated_at_ms < login_ts
@@ -989,10 +1109,10 @@ impl SessionManager {
             .group_name
             .as_deref()
             .and_then(crate::storage::normalize_account_group_name);
-          rec.auth_state = if rec.provider_id.is_web_isolated() {
+          rec.auth_state = if rec.provider_id.is_custom() {
             AuthState::Authenticated
           } else {
-            AuthState::Unknown
+            AuthState::LoggedOut
           };
           rec.cookie_expires_at_ms = None;
           rec.cookie_session_only = false;
@@ -1571,6 +1691,20 @@ impl SessionManager {
             ));
           }
         }
+        if acc.provider_id.is_web_isolated() {
+          if let Some(ls) = payload.account_local_storage.get(&key_str) {
+            if !ls.entries.is_empty() && ls.origin.starts_with("https://") {
+              pending_local_storage_writes.push((
+                AccountKey {
+                  provider_id: acc.provider_id.clone(),
+                  uuid: acc.uuid.clone(),
+                },
+                app_data_dir.join("profiles").join(&acc.uuid),
+                ls.clone(),
+              ));
+            }
+          }
+        }
         let Some(specs) = payload.account_cookies.get(&key_str) else {
           continue;
         };
@@ -1816,6 +1950,20 @@ impl SessionManager {
             first_cookie_err = Some(err);
           }
           skipped_cookie_accounts += 1;
+        }
+      }
+    }
+
+    for (key, profile_dir, ls) in pending_local_storage_writes {
+      match Self::save_synced_local_storage(&profile_dir, &ls) {
+        Ok(_) => {
+          cookie_ok_keys.insert(key.clone());
+          if !refreshed_keys.contains(&key) {
+            refreshed_keys.push(key);
+          }
+        }
+        Err(err) => {
+          eprintln!("[sync-local-storage-import] failed {}: {}", key.uuid, err);
         }
       }
     }

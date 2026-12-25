@@ -73,7 +73,7 @@ impl ProviderId {
   pub fn is_web_only_builtin(&self) -> bool {
     matches!(
       self.as_str(),
-      "today" | "workbuddy" | "qwenwork" | "deepseek" | "kimi" | "copilot" | "gemini" | "instinct" | "grok"
+      "today" | "workbuddy" | "qwenwork" | "deepseek" | "kimi" | "copilot" | "chatgpt" | "gemini" | "instinct" | "grok"
     )
   }
 
@@ -111,6 +111,7 @@ impl ProviderId {
         | "deepseek"
         | "kimi"
         | "copilot"
+        | "chatgpt"
     )
   }
 
@@ -483,6 +484,24 @@ pub fn builtin_provider_specs() -> Vec<ProviderSpec> {
         "open.weixin.qq.com",
         "wx.qq.com",
         "accounts.google.com",
+      ],
+    ),
+    builtin_web_provider(
+      "chatgpt",
+      "ChatGPT",
+      "https://chatgpt.com/",
+      &[
+        "chatgpt.com",
+        "openai.com",
+        "oaistatic.com",
+        "oaiusercontent.com",
+        "auth.openai.com",
+        "accounts.google.com",
+        "appleid.apple.com",
+        "idmsa.apple.com",
+        "login.live.com",
+        "login.microsoftonline.com",
+        "microsoft.com",
       ],
     ),
     builtin_web_provider(

@@ -174,6 +174,8 @@ impl SessionManager {
       "Kimi"
     } else if provider_id.as_str() == "copilot" {
       "Copilot"
+    } else if provider_id.as_str() == "chatgpt" {
+      "ChatGPT"
     } else if provider_id.as_str() == "gemini" {
       "Gemini"
     } else if provider_id.is_api() {

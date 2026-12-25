@@ -3383,6 +3383,7 @@ impl SessionManager {
     };
 
     Self::clear_deferred_windows_cookies(&dot_profile_dir);
+    Self::clear_synced_local_storage(&dot_profile_dir);
     if provider_id.is_dot() {
       crate::protocol_dot::clear_oauth_credentials(&dot_profile_dir);
     }
@@ -3423,7 +3424,7 @@ impl SessionManager {
   }
 
   pub async fn set_user_avatar(
-    &self,
+    self: &Arc<Self>,
     app: &AppHandle,
     avatar_url: Option<String>,
   ) -> Result<ManagerSnapshot, String> {
@@ -3440,6 +3441,7 @@ impl SessionManager {
       Self::snapshot_from_locked(&locked)
     };
     self.emit_snapshot(app, &snap);
+    self.schedule_auth_cloud_push(app);
     Ok(snap)
   }
 

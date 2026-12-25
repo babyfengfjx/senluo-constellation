@@ -1128,6 +1128,7 @@ pub struct SessionManager {
   ui_zoom_percent: AtomicU16,
   protocol_capture: AtomicBool,
   main_window_focused: AtomicBool,
+  effective_dark: AtomicBool,
   ui_english: AtomicBool,
   notification_seq: std::sync::atomic::AtomicI32,
   notification_targets: std::sync::Mutex<HashMap<i32, NotificationClickTarget>>,
@@ -1248,19 +1249,23 @@ impl SessionManager {
         startup_store_dirty = true;
       }
       if acc.provider_id.is_web_only_builtin() {
-        // 纯网页内置站点：仅修复 v0.9.16 遗留的“从未探测过就被标为失效”的账号；
-        // 之后的登录/失效由页面探针（登录表单 / 登录路径）自动判断。
-        if acc.auth_state == AuthState::LoggedOut && acc.auth_updated_at_ms == 0 {
-          acc.auth_state = AuthState::Authenticated;
-          acc.auth_updated_at_ms = now_ms();
-          startup_store_dirty = true;
-        }
-        if acc.auto_alias && acc.alias == "待登录账号" {
-          acc.alias = resolve_provider(&acc.provider_id)
-            .map(|s| s.info.short_name)
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| "网页账号".to_string());
-          startup_store_dirty = true;
+        // 纯网页内置站点：修复历史版本误把“待登录账号”标成已登录却无任何 Cookie/凭证的假绿点状态；
+        // 登录态严格由页面探针与真实同步凭证维护。
+        if acc.auto_alias
+          && acc.alias == "待登录账号"
+          && acc.auth_state == AuthState::Authenticated
+          && acc.cookie_expires_at_ms.is_none()
+          && !acc.cookie_session_only
+        {
+          let ls_path = loaded
+            .app_data_dir
+            .join("profiles")
+            .join(&acc.uuid)
+            .join("synced_local_storage.json");
+          if !ls_path.exists() {
+            acc.auth_state = AuthState::LoggedOut;
+            startup_store_dirty = true;
+          }
         }
       } else if acc.provider_id.is_custom() {
         let needs_fix = acc.auth_state != AuthState::Authenticated
@@ -1326,6 +1331,7 @@ impl SessionManager {
       ui_zoom_percent: AtomicU16::new(initial_ui_zoom),
       protocol_capture: AtomicBool::new(false),
       main_window_focused: AtomicBool::new(true),
+      effective_dark: AtomicBool::new(false),
       ui_english: AtomicBool::new(false),
       notification_seq: std::sync::atomic::AtomicI32::new(100),
       notification_targets: std::sync::Mutex::new(HashMap::new()),
@@ -5018,4 +5024,5 @@ struct DesktopProbeResult {
   quota_detail: Option<QuotaDetail>,
   pending_hotkey: Option<u8>,
   video_limit_hit: bool,
+  local_storage_dump: Option<crate::sync_bundle::SyncedOriginStorage>,
 }

@@ -145,6 +145,12 @@ object AccountSessionCoordinator {
         }
     }
 
+    fun currentActiveActivity(): AccountWebActivity? {
+        synchronized(lock) {
+            return activityRef?.get()
+        }
+    }
+
     fun currentActivityIfMatching(switchSeq: Long): AccountWebActivity? {
         synchronized(lock) {
             val cur = activeSpec

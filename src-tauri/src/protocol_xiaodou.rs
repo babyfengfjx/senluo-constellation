@@ -1861,6 +1861,37 @@ fn extract_text_from_blocks(blocks: &[Value]) -> String {
         continue;
       }
     }
+    if let Some(txt) = content
+      .get("markdown_block")
+      .and_then(|t| t.get("text").or_else(|| t.get("markdown")).or_else(|| t.get("content")))
+      .and_then(|v| v.as_str())
+    {
+      if !txt.is_empty() {
+        parts.push(txt.to_string());
+        continue;
+      }
+    }
+    if let Some(obj) = content.as_object() {
+      let is_internal_meta = obj.contains_key("think_block")
+        || obj.contains_key("reasoning")
+        || obj.contains_key("search_query")
+        || obj.contains_key("tool_call")
+        || obj.contains_key("suggest");
+      if !is_internal_meta {
+        if let Some(txt) = obj
+          .get("text")
+          .or_else(|| obj.get("markdown"))
+          .or_else(|| obj.get("answer"))
+          .or_else(|| obj.get("rich_text"))
+          .and_then(|v| v.as_str())
+        {
+          if !txt.is_empty() {
+            parts.push(txt.to_string());
+            continue;
+          }
+        }
+      }
+    }
     if btype == 10000 {
       if let Some(txt) = b.get("text").and_then(|v| v.as_str()) {
         if !txt.is_empty() {
@@ -2706,9 +2737,8 @@ fn find_assistant_reply_in_recent(
   target_conv_id: Option<&str>,
   started_sec: i64,
 ) -> Option<(String, Vec<GroupMediaAttachment>)> {
-  let mut merged_text = String::new();
-  let mut all_media: Vec<GroupMediaAttachment> = Vec::new();
-  for msg in messages {
+  let mut matched: Vec<(i64, usize, &Value)> = Vec::new();
+  for (idx, msg) in messages.iter().enumerate() {
     if msg.get("user_type").and_then(|v| v.as_i64()) != Some(2) {
       continue;
     }
@@ -2723,17 +2753,28 @@ fn find_assistant_reply_in_recent(
       }
     }
     let reply_id = msg.get("reply_id").and_then(|v| v.as_str()).unwrap_or("");
-    let create_time = msg.get("create_time").and_then(|v| v.as_i64()).unwrap_or(0);
+    let raw_create_time = msg.get("create_time").and_then(|v| v.as_i64()).unwrap_or(0);
+    let create_time_sec = if raw_create_time > 10_000_000_000 {
+      raw_create_time / 1000
+    } else {
+      raw_create_time
+    };
     let matches_qid = question_id.is_some_and(|q| !q.is_empty() && reply_id == q);
-    let matches_time = create_time >= started_sec.saturating_sub(2);
+    let matches_time = create_time_sec >= started_sec.saturating_sub(3);
     if matches_qid || matches_time {
-      let txt = extract_text_from_message_obj(msg);
-      merge_distinct_text_segment(&mut merged_text, &txt);
-      collect_xiaodou_media_from_value(msg, &mut all_media, 0);
-      for item in extract_markdown_media(&txt) {
-        if !all_media.iter().any(|m| m.url == item.url) {
-          all_media.push(item);
-        }
+      matched.push((create_time_sec, idx, msg));
+    }
+  }
+  matched.sort_by_key(|(ts, idx, _)| (*ts, std::cmp::Reverse(*idx)));
+  let mut merged_text = String::new();
+  let mut all_media: Vec<GroupMediaAttachment> = Vec::new();
+  for (_, _, msg) in matched {
+    let txt = extract_text_from_message_obj(msg);
+    merge_distinct_text_segment(&mut merged_text, &txt);
+    collect_xiaodou_media_from_value(msg, &mut all_media, 0);
+    for item in extract_markdown_media(&txt) {
+      if !all_media.iter().any(|m| m.url == item.url) {
+        all_media.push(item);
       }
     }
   }
@@ -3241,9 +3282,25 @@ pub async fn send_and_stream_reply_with_attachments_in_channel(
       || final_text.contains("生成中"));
   let text_hints_async_followup = collected_media.is_empty()
     && !final_text.contains('\n')
-    && final_text.chars().count() <= 200
+    && final_text.chars().count() <= 300
     && (final_text.contains("查一下")
+      || final_text.contains("先查")
+      || final_text.contains("先按")
+      || final_text.contains("公开报道")
+      || final_text.contains("我先")
+      || final_text.contains("我来")
+      || final_text.contains("我会")
+      || final_text.contains("我将")
+      || final_text.contains("马上")
+      || final_text.contains("接下来")
+      || final_text.contains("整理")
+      || final_text.contains("搜索")
+      || final_text.contains("检索")
+      || final_text.contains("补全")
+      || final_text.contains("摘要")
+      || final_text.contains("稍后")
       || final_text.contains("帮你查")
+      || final_text.contains("为你查")
       || final_text.contains("再给你")
       || final_text.contains("内容补全")
       || final_text.contains("现在把")
@@ -3251,6 +3308,11 @@ pub async fn send_and_stream_reply_with_attachments_in_channel(
       || final_text.contains("正在搜索")
       || final_text.contains("正在查找")
       || final_text.contains("稍等"));
+  let short_possible_followup = !text_hints_async_followup
+    && collected_media.is_empty()
+    && !final_text.is_empty()
+    && !final_text.contains('\n')
+    && final_text.chars().count() <= 160;
   let needs_media_poll =
     collected_media.is_empty() && (acc.saw_media_creation || text_hints_media);
   let is_video_wait = acc.saw_video_creation || final_text.contains("视频");
@@ -3258,12 +3320,13 @@ pub async fn send_and_stream_reply_with_attachments_in_channel(
     "INFO",
     "xiaodou.sse",
     &format!(
-      "stream_end finished={} errored={} len={} media={} followup={}",
+      "stream_end finished={} errored={} len={} media={} followup={} short_check={}",
       acc.finished,
       stream_errored,
       final_text.chars().count(),
       collected_media.len(),
-      text_hints_async_followup
+      text_hints_async_followup,
+      short_possible_followup
     ),
   );
   if (final_text.is_empty() && collected_media.is_empty())
@@ -3271,6 +3334,7 @@ pub async fn send_and_stream_reply_with_attachments_in_channel(
     || !acc.finished
     || needs_media_poll
     || text_hints_async_followup
+    || short_possible_followup
   {
     if stream_errored {
       if let Ok(fresh) = crate::protocol_client::build_fresh_http1_protocol_client(proxy_url, 120) {
@@ -3282,18 +3346,22 @@ pub async fn send_and_stream_reply_with_attachments_in_channel(
     } else if needs_media_poll {
       (12usize, 2000u64)
     } else if text_hints_async_followup {
-      (10usize, 2500u64)
+      // 小豆的 Agent 类回复常先发一句“我去查一下”，正文作为后续消息稍后落库，需耐心等待
+      (28usize, 3000u64)
+    } else if short_possible_followup {
+      (14usize, 2500u64)
     } else {
       (6usize, 1500u64)
     };
     let initial_len = final_text.chars().count();
     let mut stale_polls = 0usize;
+    let mut ever_grew = false;
     for _ in 0..max_attempts {
       tokio::time::sleep(Duration::from_millis(poll_ms)).await;
       let prev_text_len = final_text.chars().count();
       let prev_media_len = collected_media.len();
       if let ProtocolOutcome::Ok(snap) =
-        pull_recent_conv(&client, proxy_url, cookie_header, 12).await
+        pull_recent_conv(&client, proxy_url, cookie_header, 20).await
       {
         if let Some((found_txt, found_media)) = find_assistant_reply_in_recent(
           &snap.messages,
@@ -3303,33 +3371,56 @@ pub async fn send_and_stream_reply_with_attachments_in_channel(
         ) {
           if found_txt.chars().count() > final_text.chars().count() {
             final_text = found_txt;
+            if let Some(ref sender) = progress_tx {
+              let _ = sender.send(final_text.clone());
+            }
           }
           for item in found_media {
             if !collected_media.iter().any(|m| m.url == item.url) {
               collected_media.push(item);
             }
           }
-          let done = if needs_media_poll {
-            !collected_media.is_empty()
-          } else if text_hints_async_followup {
-            final_text.chars().count() > initial_len + 40 && stale_polls >= 1
-          } else {
-            !final_text.is_empty() || !collected_media.is_empty()
-          };
-          if done {
-            break;
-          }
         }
       }
       if final_text.chars().count() == prev_text_len && collected_media.len() == prev_media_len {
         stale_polls += 1;
-        if acc.finished && !acc.saw_media_creation && stale_polls >= 4 {
+        let grown = ever_grew || final_text.chars().count() > initial_len;
+        let stale_limit = if needs_media_poll {
+          if !collected_media.is_empty() { 1 } else { max_attempts }
+        } else if text_hints_async_followup {
+          if grown { 3 } else { 14 }
+        } else if short_possible_followup {
+          if grown { 3 } else { 3 }
+        } else {
+          3
+        };
+        if needs_media_poll && !collected_media.is_empty() {
+          break;
+        }
+        if acc.finished && !acc.saw_media_creation && stale_polls >= stale_limit {
           break;
         }
       } else {
+        if final_text.chars().count() > initial_len {
+          ever_grew = true;
+        }
         stale_polls = 0;
+        if needs_media_poll && !collected_media.is_empty() {
+          break;
+        }
       }
     }
+    crate::observability::log_event(
+      "INFO",
+      "xiaodou.sse",
+      &format!(
+        "followup_done initial_len={} final_len={} media={} grew={}",
+        initial_len,
+        final_text.chars().count(),
+        collected_media.len(),
+        ever_grew
+      ),
+    );
   } else if acc.full_text.trim().is_empty() && !final_text.is_empty() && collected_media.is_empty() {
     if let ProtocolOutcome::Ok(snap) = pull_recent_conv(&client, proxy_url, cookie_header, 6).await {
       if let Some((found_txt, found_media)) = find_assistant_reply_in_recent(

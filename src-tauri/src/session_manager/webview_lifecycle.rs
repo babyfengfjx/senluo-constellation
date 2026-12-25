@@ -390,7 +390,7 @@ impl SessionManager {
     mode: &str,
     effective_dark: bool,
   ) -> Result<(), String> {
-    let _ = effective_dark;
+    self.effective_dark.store(effective_dark, Ordering::SeqCst);
     #[cfg(desktop)]
     {
       let theme = match mode.trim() {
@@ -400,6 +400,18 @@ impl SessionManager {
       };
       if let Some(main_win) = app.get_window("main") {
         let _ = main_win.set_theme(theme);
+      }
+      #[cfg(windows)]
+      {
+        let labels: Vec<String> = {
+          let locked = self.inner.lock().await;
+          locked.warm_pool.values().map(|e| e.webview_label.clone()).collect()
+        };
+        for label in labels {
+          if let Some(wv) = app.get_webview(&label) {
+            platform::configure_windows_webview_color_scheme(&wv, effective_dark);
+          }
+        }
       }
     }
     #[cfg(mobile)]
@@ -2147,6 +2159,10 @@ impl SessionManager {
     .initialization_script(desktop_bridge_js.to_string())
     .initialization_script(external_links_script);
 
+    if let Some(ls_restore_js) = Self::build_local_storage_restore_js(profile_dir) {
+      builder = builder.initialization_script(ls_restore_js);
+    }
+
     if key_for_load.provider_id.is_hark() {
       builder = builder
         .initialization_script(
@@ -2864,6 +2880,11 @@ impl SessionManager {
     }
     #[cfg(windows)]
     platform::resume_windows_webview(webview);
+    #[cfg(windows)]
+    platform::configure_windows_webview_color_scheme(
+      webview,
+      self.effective_dark.load(Ordering::SeqCst),
+    );
     #[cfg(windows)]
     platform::configure_windows_timezone(webview, timezone.as_deref()).await?;
     #[cfg(not(windows))]
@@ -3948,10 +3969,20 @@ impl SessionManager {
       (spec, target_entry_url, resolved_mobile_proxy, desktop_bridge_script)
     };
 
-    let timezone_init_script = Self::build_mobile_session_init_script(
+    let mut timezone_init_script = Self::build_mobile_session_init_script(
       account.timezone.as_deref(),
       self.auto_approve.load(Ordering::SeqCst),
     );
+    let mobile_profile_dir = {
+      let locked = self.inner.lock().await;
+      locked.app_data_dir.join("profiles").join(&account.uuid)
+    };
+    if let Some(ls_restore_js) = Self::build_local_storage_restore_js(&mobile_profile_dir) {
+      timezone_init_script = Some(match timezone_init_script {
+        Some(existing) if !existing.trim().is_empty() => format!("{existing}\n{ls_restore_js}"),
+        _ => ls_restore_js,
+      });
+    }
     let payload = crate::platform::mobile::OpenMobileAccountPayload {
       provider_id: account.provider_id.as_str().to_string(),
       provider_name: spec.info.short_name,
@@ -5137,6 +5168,15 @@ impl SessionManager {
               );
             }
           }
+          if let Some(ls_dump) = probe.local_storage_dump {
+            if !ls_dump.entries.is_empty() && ls_dump.origin.starts_with("https://") {
+              let pdir = {
+                let locked = mgr.inner.lock().await;
+                locked.app_data_dir.join("profiles").join(&key.uuid)
+              };
+              let _ = Self::save_synced_local_storage(&pdir, &ls_dump);
+            }
+          }
           let (just_authenticated, needs_cookie_check) = mgr
             .apply_detected_metadata(
               &app,
@@ -5333,6 +5373,11 @@ impl SessionManager {
       .get("videoLimitHit")
       .and_then(|v| v.as_bool())
       .unwrap_or(false);
+    let local_storage_dump = val
+      .get("localStorageDump")
+      .filter(|v| !v.is_null())
+      .and_then(|v| serde_json::from_value::<crate::sync_bundle::SyncedOriginStorage>(v.clone()).ok())
+      .filter(|s| s.origin.starts_with("https://") && !s.entries.is_empty());
 
     Some(DesktopProbeResult {
       is_auth,
@@ -5349,6 +5394,7 @@ impl SessionManager {
       quota_detail,
       pending_hotkey,
       video_limit_hit,
+      local_storage_dump,
     })
   }
 
@@ -5542,6 +5588,7 @@ impl SessionManager {
       let mut locked = self.inner.lock().await;
       let pdir = locked.app_data_dir.join("profiles").join(&key.uuid);
       Self::clear_deferred_windows_cookies(&pdir);
+      Self::clear_synced_local_storage(&pdir);
       Self::apply_logged_out_state_locked(&mut locked, &key, view_instance_id)
     };
 

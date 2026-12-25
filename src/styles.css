@@ -29,6 +29,16 @@
   --card-bg: var(--list-bg);
   --panel-bg: var(--stage-bg);
   --text: var(--text-main);
+  --wx-panel-bg: #f8fafc;
+  --wx-card-bg: #ffffff;
+  --wx-input-bg: #f1f5f9;
+  --wx-border: #e2e8f0;
+  --wx-text: #111827;
+  --wx-text-sub: #64748b;
+  --wx-text-muted: #94a3b8;
+  --wx-list-bg: #ffffff;
+  --wx-list-hover: #f1f5f9;
+  --wx-list-active: #e2e8f0;
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei", sans-serif;
   font-size: 13.5px;
   color: var(--text-main);
@@ -1091,6 +1101,8 @@ body,
 }
 
 .mini-quota-fill {
+  display: block;
+  width: 0%;
   height: 100%;
   border-radius: 999px;
   background: var(--primary);
@@ -1230,6 +1242,7 @@ body,
 }
 
 .quota-bar-fill {
+  width: 0%;
   height: 100%;
   border-radius: 999px;
   background: var(--primary);
@@ -3521,7 +3534,19 @@ body,
 
 :root[data-theme="dark"] .quota-bar-track,
 :root[data-theme="dark"] .mini-quota-track {
-  background: #28334b;
+  background: rgba(148, 163, 184, 0.22);
+}
+
+:root[data-theme="dark"] .quota-bar-track.extra {
+  background: rgba(139, 92, 246, 0.22);
+}
+
+:root[data-theme="dark"] .quota-bar-track.low {
+  background: rgba(245, 158, 11, 0.22);
+}
+
+:root[data-theme="dark"] .quota-bar-track.critical {
+  background: rgba(239, 68, 68, 0.24);
 }
 
 :root[data-theme="dark"] .reorder-btn:hover:not(:disabled),
@@ -8684,6 +8709,11 @@ body,
   transform: rotate(40deg);
 }
 
+:root[data-theme="dark"] .wx-row-select-check {
+  background: rgba(15, 23, 42, 0.72);
+  border-color: rgba(148, 163, 184, 0.55);
+}
+
 .wx-batch-bar {
   position: sticky;
   top: 0;
@@ -8695,8 +8725,15 @@ body,
   padding: 6px 10px;
   margin: 0 0 2px;
   background: var(--wx-panel-bg, #f8fafc);
+  color: var(--wx-text, var(--text-main));
   border-bottom: 1px solid var(--wx-border, rgba(148, 163, 184, 0.25));
   font-size: 11.5px;
+}
+
+:root[data-theme="dark"] .wx-batch-bar {
+  background: rgba(20, 27, 42, 0.96);
+  color: #e2e8f0;
+  border-bottom-color: rgba(148, 163, 184, 0.2);
 }
 
 .wx-batch-bar.is-mobile {
@@ -8736,11 +8773,27 @@ body,
   border-radius: 6px;
   border: 1px solid var(--wx-border, rgba(148, 163, 184, 0.32));
   background: var(--wx-input-bg, #ffffff);
-  color: var(--wx-text);
+  color: var(--wx-text, var(--text-main));
   font-size: 11px;
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
+}
+
+:root[data-theme="dark"] .wx-batch-btn,
+:root[data-theme="dark"] .wx-batch-select {
+  background: #1e293b;
+  color: #f1f5f9;
+  border-color: rgba(148, 163, 184, 0.32);
+}
+
+:root[data-theme="dark"] .wx-batch-select option {
+  background: #151c2c;
+  color: #f1f5f9;
+}
+
+:root[data-theme="dark"] .wx-batch-close {
+  color: #cbd5e1;
 }
 
 .wx-batch-btn:disabled {
@@ -9287,6 +9340,7 @@ body,
 
 .wx-mini-quota > i {
   display: block;
+  width: 0%;
   height: 100%;
   border-radius: 999px;
   background: #07c160;
@@ -9323,6 +9377,7 @@ body,
 
 .wx-quota-bar > i {
   display: block;
+  width: 0%;
   height: 100%;
   border-radius: 999px;
   background: #07c160;
@@ -13576,6 +13631,17 @@ body.wx-col-resizing * {
 }
 
 :root[data-theme="dark"] {
+  --wx-panel-bg: #151c2c;
+  --wx-card-bg: #1e293b;
+  --wx-input-bg: #1b2436;
+  --wx-border: rgba(148, 163, 184, 0.22);
+  --wx-text: #f1f5f9;
+  --wx-text-sub: #94a3b8;
+  --wx-text-muted: #64748b;
+  --wx-list-bg: #131926;
+  --wx-list-hover: rgba(255, 255, 255, 0.06);
+  --wx-list-active: rgba(255, 255, 255, 0.11);
+
   --glass-surface: rgba(255, 255, 255, 0.045);
   --glass-surface-strong: rgba(22, 27, 42, 0.96);
   --glass-border: rgba(255, 255, 255, 0.09);
@@ -14067,6 +14133,22 @@ body.wx-col-resizing * {
   color: var(--text-main);
   border-color: color-mix(in srgb, var(--primary) 45%, transparent);
   box-shadow: 0 1px 4px rgba(15, 23, 42, 0.08);
+}
+
+:root[data-theme="dark"] .appearance-seg {
+  background: rgba(15, 23, 42, 0.55);
+  border-color: rgba(148, 163, 184, 0.22);
+}
+
+:root[data-theme="dark"] .appearance-seg-btn {
+  color: #94a3b8;
+}
+
+:root[data-theme="dark"] .appearance-seg-btn.active {
+  background: color-mix(in srgb, var(--primary) 26%, #1e293b);
+  color: #f8fafc;
+  border-color: color-mix(in srgb, var(--primary) 65%, rgba(255, 255, 255, 0.18));
+  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.35);
 }
 
 .appearance-swatches {
@@ -16052,6 +16134,22 @@ body.wx-split-dragging {
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
+  overflow: hidden;
+}
+
+.glass-account-avatar.has-photo,
+.me-profile-avatar.has-photo,
+.account-banner-avatar.has-photo {
+  background: transparent;
+}
+
+.glass-account-avatar img,
+.me-profile-avatar img,
+.account-banner-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
 }
 
 .glass-account-name {
@@ -16102,6 +16200,7 @@ body.wx-split-dragging {
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
+  overflow: hidden;
 }
 
 .me-profile-meta {
@@ -16198,9 +16297,16 @@ body.wx-split-dragging {
   background: var(--lg-item-bg, rgba(127, 127, 127, 0.05));
 }
 
+.account-banner-avatar-wrap {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
 .account-banner-avatar {
-  width: 44px;
-  height: 44px;
+  width: 48px;
+  height: 48px;
   border-radius: 50%;
   background: var(--primary, #2563eb);
   color: #fff;
@@ -16210,6 +16316,33 @@ body.wx-split-dragging {
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
+  overflow: hidden;
+  border: 2px solid color-mix(in srgb, var(--primary, #2563eb) 35%, transparent);
+}
+
+.account-banner-avatar-badge {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--wx-card-bg, #1e293b);
+  color: var(--wx-text, #f1f5f9);
+  border: 1px solid var(--wx-border, rgba(148, 163, 184, 0.35));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  line-height: 1;
+}
+
+.account-banner-avatar-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  flex-wrap: wrap;
 }
 
 .account-banner-main {
