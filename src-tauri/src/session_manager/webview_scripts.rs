@@ -256,6 +256,71 @@ pub(super) const PROTOCOL_CAPTURE_INIT_JS: &str = r#"(() => {
 })();"#;
 
 #[cfg(any(desktop, target_os = "android"))]
+pub(super) const ANDROID_NET_OBSERVER_INIT_JS: &str = r#"(() => {
+  try {
+    if (window !== window.top) return;
+    if (window.__maamAndroidNetInstalled) return;
+    window.__maamAndroidNetInstalled = true;
+    const state = window.__maamNet || (window.__maamNet = { seq: 0, entries: [], esText: '', esLastAt: 0, wsText: '', wsLastAt: 0, wsEvents: [] });
+    const IGNORE_RE = /google-analytics|googletagmanager|\/_next\/static\/|\/assets\/|\.(?:js|css|png|jpg|jpeg|svg|gif|webp|woff2?|ico|map)(?:\?|$)/i;
+    const origFetch = window.fetch;
+    if (typeof origFetch === 'function') {
+      window.fetch = function(input, init) {
+        const url = typeof input === 'string' ? input : (input && input.url) ? String(input.url) : '';
+        const method = String((init && init.method) || (input && input.method) || 'GET').toUpperCase();
+        const shouldTrack = url && !IGNORE_RE.test(url) && (method === 'POST' || /\/api\/|\/chat|\/completion|\/stream|\/conversation|\/message/i.test(url));
+        let rec = null;
+        if (shouldTrack) {
+          rec = { id: ++state.seq, method, url, status: 0, isStream: false, done: false, startedAt: Date.now(), updatedAt: Date.now(), text: '', errorSnippet: '' };
+          state.entries.push(rec);
+          if (state.entries.length > 40) state.entries.splice(0, state.entries.length - 40);
+        }
+        const p = origFetch.apply(this, arguments);
+        if (!rec) return p;
+        return p.then((resp) => {
+          try {
+            rec.status = resp.status || 0;
+            rec.updatedAt = Date.now();
+            const ct = (resp.headers && resp.headers.get && resp.headers.get('content-type')) || '';
+            if (/event-stream|ndjson|stream/i.test(ct)) {
+              rec.isStream = true;
+              try {
+                const clone = resp.clone();
+                if (clone && clone.body && clone.body.getReader) {
+                  const reader = clone.body.getReader();
+                  const pump = () => {
+                    reader.read().then(({ done }) => {
+                      rec.updatedAt = Date.now();
+                      if (done) { rec.done = true; return; }
+                      pump();
+                    }).catch(() => { rec.done = true; rec.updatedAt = Date.now(); });
+                  };
+                  pump();
+                } else {
+                  rec.done = true;
+                }
+              } catch (_) {
+                rec.done = true;
+              }
+            } else {
+              rec.done = true;
+            }
+          } catch (_) {
+            rec.done = true;
+          }
+          return resp;
+        }, (err) => {
+          rec.done = true;
+          rec.updatedAt = Date.now();
+          rec.errorSnippet = String((err && err.message) || err || '').slice(0, 120);
+          throw err;
+        });
+      };
+    }
+  } catch (_) {}
+})()"#;
+
+#[cfg(any(desktop, target_os = "android"))]
 pub(super) const BACKGROUND_RAF_INIT_JS: &str = r#"(() => {
   try {
     if (window !== window.top) return;
@@ -3804,7 +3869,7 @@ pub(super) fn build_group_send_js(adapter: &SiteAdapterConfig, job_id: &str, pro
       }
     }
 
-    const authReason = findAuthPrompt();
+    const authReason = adapter.asyncAgent ? findAuthPrompt() : '';
     if (authReason) {
       return JSON.stringify({ ok: false, status: 'needs_auth', error: '检测到页面授权确认，请前往该账号页面点击允许' });
     }
@@ -4232,16 +4297,34 @@ pub(super) fn build_group_send_js(adapter: &SiteAdapterConfig, job_id: &str, pro
           if (!near) near = composer.parentElement?.parentElement || composer.parentElement;
         }
         if (near) {
-          const btns = Array.from(near.querySelectorAll('button, [role="button"]')).filter((b) => {
+          const btns = Array.from(near.querySelectorAll('button, [role="button"], [class*="send" i], [class*="submit" i]')).filter((b) => {
             if (!isUsableSendBtn(b)) return false;
             const label = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.getAttribute('data-testid') || '') + ' ' + (b.innerText || '')).trim().toLowerCase();
-            if (/plus|add|新建|历史/.test(label)) return false;
-            return Boolean(b.querySelector('svg'));
+            if (/plus|add|新建|历史|深度思考|智能搜索|联网搜索|深度研究|思考|模型|附件|上传|语音/.test(label)) return false;
+            const cls = (typeof b.className === 'string' ? b.className : '').toLowerCase();
+            return Boolean(b.querySelector('svg')) || /send|submit/.test(cls) || /发送|提交/.test(label);
           });
           if (btns.length > 0) return btns[btns.length - 1];
         }
       }
       return null;
+    };
+
+    const clickSendBtnStrong = (btn) => {
+      try { btn.focus && btn.focus(); } catch (_) {}
+      try { btn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true })); } catch (_) {}
+      try { btn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true })); } catch (_) {}
+      try { btn.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true })); } catch (_) {}
+      try { btn.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true })); } catch (_) {}
+      try { btn.click(); } catch (_) {}
+    };
+
+    const readComposerText = () => {
+      try {
+        return (composer.value != null ? String(composer.value) : (composer.innerText || composer.textContent || '')).trim();
+      } catch (_) {
+        return '';
+      }
     };
 
     const dispatchEnter = () => {
@@ -4261,33 +4344,51 @@ pub(super) fn build_group_send_js(adapter: &SiteAdapterConfig, job_id: &str, pro
     };
 
     let submitClicked = false;
+    let enterDispatched = false;
     const trySubmit = (attempt) => {
       try {
         if (submitClicked) return;
-        if (adapter.preferEnterSubmit && attempt === 0) {
-          submitClicked = true;
+        // 若 preferEnterSubmit，先试一次 Enter，但不立刻放弃：
+        // 移动端网页（如千问办公/部分 React 编辑器）Enter 常只换行不提交，260ms 后若输入框未清空则自动点发送按钮！
+        if (adapter.preferEnterSubmit && attempt === 0 && !enterDispatched) {
+          enterDispatched = true;
           dispatchEnter();
+          setTimeout(() => {
+            if (submitClicked) return;
+            const remain = readComposerText();
+            if (!remain || remain.length < Math.min(8, promptText.trim().length)) {
+              submitClicked = true;
+              return;
+            }
+            trySubmit(1);
+          }, 260);
           return;
         }
-        const sendBtn = findSendBtn(attempt >= 4);
+        const sendBtn = findSendBtn(attempt >= 2);
         if (sendBtn && !sendBtn.disabled && sendBtn.getAttribute('aria-disabled') !== 'true') {
           submitClicked = true;
           composer.focus();
-          sendBtn.click();
+          clickSendBtnStrong(sendBtn);
           return;
         }
-        if ((attempt === 10 || attempt === 20) && (composer.value || composer.innerText || '').trim() === promptText.trim()) {
+        if (attempt === 6) {
+          const form = composer.closest && composer.closest('form');
+          if (form && typeof form.requestSubmit === 'function') {
+            try { form.requestSubmit(); } catch (_) {}
+          }
+        }
+        if ((attempt === 10 || attempt === 20) && readComposerText() === promptText.trim()) {
           try {
             composer.focus();
             syncInputValue();
           } catch (_) {}
         }
-        if (attempt < 50) {
+        if (attempt < 40) {
           setTimeout(() => trySubmit(attempt + 1), 100);
           return;
         }
         submitClicked = true;
-        dispatchEnter();
+        if (!enterDispatched) dispatchEnter();
       } catch (_) {}
     };
 
@@ -4411,6 +4512,7 @@ pub(super) fn build_group_poll_js(adapter: &SiteAdapterConfig, job_id: &str) -> 
         if (box.closest && box.closest('nav, aside')) continue;
         if (!isVisibleEl(box, 120, 60)) continue;
         const txt = (box.innerText || '').trim();
+        if (/下载\s*App|打开\s*App|隐私政策|用户协议|Cookie\s*设置|升级会员|开通会员|新功能体验/i.test(txt)) continue;
         if (!/授权|允许|始终允许|批准|请求访问|权限|确认继续|approve|authorize|permission/i.test(txt)) continue;
         const btns = Array.from(box.querySelectorAll('button, [role="button"]')).filter((b) => isVisibleEl(b, 20, 16) && !b.disabled);
         const allowRe = /^(允许|始终允许|本次允许|批准|确认授权|同意|继续|确认|allow|allow once|always allow|approve|authorize|confirm|continue)$/i;
@@ -4514,18 +4616,20 @@ pub(super) fn build_group_poll_js(adapter: &SiteAdapterConfig, job_id: &str) -> 
 
     const activeComposer = resolveActiveComposer();
     if (activeComposer) job.composerEl = activeComposer;
-    const interactiveInput = findInteractiveInputPrompt(activeComposer);
-    if (interactiveInput) {
-      return JSON.stringify({ state: 'waiting_approval', text: job.lastText || '', approval: interactiveInput });
-    }
-    if (window.__maamAutoApprove === true && typeof window.__maamScanAutoApprove === 'function') {
-      if (window.__maamScanAutoApprove() || (typeof window.__maamHasRecentAutoApprove === 'function' && window.__maamHasRecentAutoApprove())) {
-        return JSON.stringify({ state: 'streaming', text: job.lastText || '' });
+    if (adapter.asyncAgent) {
+      const interactiveInput = findInteractiveInputPrompt(activeComposer);
+      if (interactiveInput) {
+        return JSON.stringify({ state: 'waiting_approval', text: job.lastText || '', approval: interactiveInput });
       }
-    }
-    const authPrompt = findAuthPrompt();
-    if (authPrompt) {
-      return JSON.stringify({ state: 'waiting_approval', text: job.lastText || '', approval: authPrompt });
+      if (window.__maamAutoApprove === true && typeof window.__maamScanAutoApprove === 'function') {
+        if (window.__maamScanAutoApprove() || (typeof window.__maamHasRecentAutoApprove === 'function' && window.__maamHasRecentAutoApprove())) {
+          return JSON.stringify({ state: 'streaming', text: job.lastText || '' });
+        }
+      }
+      const authPrompt = findAuthPrompt();
+      if (authPrompt) {
+        return JSON.stringify({ state: 'waiting_approval', text: job.lastText || '', approval: authPrompt });
+      }
     }
     const composerVal = activeComposer
       ? (activeComposer.value || activeComposer.innerText || '').trim()
@@ -4594,6 +4698,10 @@ pub(super) fn build_group_poll_js(adapter: &SiteAdapterConfig, job_id: &str) -> 
       let s = (txt || '')
         .replace(/(\r?\n\s*(复制|Copy|Copy code|Regenerate|重新生成|重试|Retry|Share|分享|Edit|编辑|Like|Dislike)\s*)+$/gi, '')
         .trim();
+      const toolbarNoiseRe = /^(?:深度思考(?:\s*\(R1\))?|智能搜索|联网搜索|深度研究|长思考|思考|搜索|R1|Kimi\+?|新对话|新会话|上传文件|添加附件|内容由\s*AI\s*生成[^。\n]*|AI\s*generated[^.\n]*)(?:[\r\n\s·|/]+(?:深度思考(?:\s*\(R1\))?|智能搜索|联网搜索|深度研究|长思考|思考|搜索|R1|Kimi\+?|新对话|新会话|上传文件|添加附件|内容由\s*AI\s*生成[^。\n]*|AI\s*generated[^.\n]*))*$/i;
+      if (toolbarNoiseRe.test(s)) {
+        return '';
+      }
       if (isTransientProgressOnly(s)) {
         statusBusy = true;
         if (!progressText) progressText = s;
@@ -4682,7 +4790,7 @@ pub(super) fn build_group_poll_js(adapter: &SiteAdapterConfig, job_id: &str) -> 
     const extractCleanText = (rootNode, skipChrome) => {
       if (!rootNode) return '';
       const skipSel = skipChrome
-        ? 'nav, aside, header, footer, form, button, script, style, time, svg, noscript, template, [hidden], [aria-hidden="true"], ' + nonMessageOverlaySel
+        ? 'nav, aside, header, footer, form, button, [role="button"], [role="switch"], [role="tab"], [role="toolbar"], script, style, time, svg, noscript, template, [hidden], [aria-hidden="true"], ' + nonMessageOverlaySel
         : 'script, style, time, svg, noscript, template, [hidden], [aria-hidden="true"], ' + nonMessageOverlaySel;
       const blockSel = 'p, div, li, tr, h1, h2, h3, h4, h5, h6, pre, blockquote, article, section';
       const parts = [];
@@ -4895,7 +5003,7 @@ pub(super) fn build_group_poll_js(adapter: &SiteAdapterConfig, job_id: &str) -> 
 
     const extractAfterUserTurn = (rootNode, turnBox) => {
       if (!rootNode || !turnBox) return { text: '', hasFreshDom: false };
-      const skipSel = 'nav, aside, header, footer, form, button, script, style, time, svg, noscript, template, [hidden], [aria-hidden="true"], ' + nonMessageOverlaySel;
+      const skipSel = 'nav, aside, header, footer, form, button, [role="button"], [role="switch"], [role="tab"], [role="toolbar"], script, style, time, svg, noscript, template, [hidden], [aria-hidden="true"], ' + nonMessageOverlaySel;
       const blockSel = 'p, div, li, tr, h1, h2, h3, h4, h5, h6, pre, blockquote, article, section';
       const parts = [];
       let hasFreshDom = false;
@@ -4962,17 +5070,10 @@ pub(super) fn build_group_poll_js(adapter: &SiteAdapterConfig, job_id: &str) -> 
     let candidateText = '';
     if (!stillUnsent) {
       const confirmedNewTurn = Boolean(userTurnBox) && (!isBaselineNode(userTurnBox) || hasNewUserTurn);
-      if (confirmedNewTurn) {
-        const afterRes = extractAfterUserTurn(searchRoot, userTurnBox);
-        const afterDom = cleanChrome(afterRes.text);
-        if (afterDom && !isSameAsPrompt(afterDom)) {
-          if (!isOldBaselineText(afterDom) || (afterRes.hasFreshDom && afterDom.length <= 80)) {
-            candidateText = afterDom;
-          }
-        }
-      }
 
-      if (!candidateText && (confirmedNewTurn || hasNewUserTurn || allNodes.length > (job.baselineCount || 0))) {
+      // 优先提取站点适配器指定的助手回复节点（如 DeepSeek .ds-markdown / Kimi .markdown / ChatGPT assistant），
+      // 避免回复尚未渲染前 extractAfterUserTurn 误抓输入框工具栏按钮（如“深度思考 / 智能搜索”）！
+      if (confirmedNewTurn || hasNewUserTurn || allNodes.length > (job.baselineCount || 0)) {
         const baseAsstSelector = '[data-message-author-role="assistant"], [data-role="assistant"], [data-testid*="assistant" i]';
         const assistantSelector = adapterAsst.length ? adapterAsst.join(', ') + ', ' + baseAsstSelector : baseAsstSelector;
         let rawAsstNodes = [];
@@ -4994,6 +5095,16 @@ pub(super) fn build_group_poll_js(adapter: &SiteAdapterConfig, job_id: &str) -> 
         }
         if (collectedAsst.length > 0) {
           candidateText = userTurnBox ? collectedAsst.join('\n\n') : collectedAsst[collectedAsst.length - 1];
+        }
+      }
+
+      if (!candidateText && confirmedNewTurn) {
+        const afterRes = extractAfterUserTurn(searchRoot, userTurnBox);
+        const afterDom = cleanChrome(afterRes.text);
+        if (afterDom && !isSameAsPrompt(afterDom)) {
+          if (!isOldBaselineText(afterDom) || (afterRes.hasFreshDom && afterDom.length <= 80)) {
+            candidateText = afterDom;
+          }
         }
       }
 
@@ -5475,7 +5586,7 @@ pub(super) fn build_group_sync_latest_js(
     const extractCleanText = (rootNode, skipChrome) => {
       if (!rootNode) return '';
       const skipSel = skipChrome
-        ? 'nav, aside, header, footer, form, button, script, style, time, svg, noscript, template, [hidden], [aria-hidden="true"], ' + nonMessageOverlaySel
+        ? 'nav, aside, header, footer, form, button, [role="button"], [role="switch"], [role="tab"], [role="toolbar"], script, style, time, svg, noscript, template, [hidden], [aria-hidden="true"], ' + nonMessageOverlaySel
         : 'script, style, time, svg, noscript, template, [hidden], [aria-hidden="true"], ' + nonMessageOverlaySel;
       const blockSel = 'p, div, li, tr, h1, h2, h3, h4, h5, h6, pre, blockquote, article, section';
       const parts = [];
@@ -5577,6 +5688,10 @@ pub(super) fn build_group_sync_latest_js(
       let s = (txt || '')
         .replace(/(\r?\n\s*(复制|Copy|Copy code|Regenerate|重新生成|重试|Retry|Share|分享|Edit|编辑|Like|Dislike)\s*)+$/gi, '')
         .trim();
+      const toolbarNoiseRe = /^(?:深度思考(?:\s*\(R1\))?|智能搜索|联网搜索|深度研究|长思考|思考|搜索|R1|Kimi\+?|新对话|新会话|上传文件|添加附件|内容由\s*AI\s*生成[^。\n]*|AI\s*generated[^.\n]*)(?:[\r\n\s·|/]+(?:深度思考(?:\s*\(R1\))?|智能搜索|联网搜索|深度研究|长思考|思考|搜索|R1|Kimi\+?|新对话|新会话|上传文件|添加附件|内容由\s*AI\s*生成[^。\n]*|AI\s*generated[^.\n]*))*$/i;
+      if (toolbarNoiseRe.test(s)) {
+        return '';
+      }
       if (isTransientProgressOnly(s) || isTransientStatusText(s)) return '';
       const leadStatusRe = /^(?:(?:Muse|Hark)\s*\r?\n+|(?:正在预热|预热中|空闲中|仍在发送中|发送中|正在搜索网页|正在联网搜索|正在搜索|搜索中|正在思考|思考中|读取中|解析中|处理中|生成中|正在[^\r\n。！？!?]{1,28}[。….]?|已(?:搜索|阅读|读取|检索|解析)[^\r\n]{0,20}[。….]?|Thinking[.\s]*|Searching[.\s]*|Reading[.\s]*|Thought for \d+s?)\s*\r?\n+)+/i;
       s = s.replace(leadStatusRe, '').trim();

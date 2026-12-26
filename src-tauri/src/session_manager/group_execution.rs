@@ -2969,7 +2969,7 @@ impl SessionManager {
       proxy_url: resolved_proxy_url.clone(),
       timezone: account.timezone.clone(),
       timezone_init_script,
-      extra_init_script: Some(BACKGROUND_RAF_INIT_JS.to_string()),
+      extra_init_script: Some(format!("{BACKGROUND_RAF_INIT_JS}\n{ANDROID_NET_OBSERVER_INIT_JS}")),
     };
 
     let ready_resp = match tokio::time::timeout(
@@ -3145,6 +3145,11 @@ impl SessionManager {
         .filter(|error| !error.trim().is_empty())
         .unwrap_or("向该账号网页发送消息失败，请点击「前往查看」确认登录状态")
         .to_string();
+      crate::observability::log_event(
+        "WARN",
+        "group.android_web",
+        &format!("send failed provider={} adapter={} status={} err={}", provider_id_str, adapter.id, status_str, err_msg),
+      );
       let final_status = if status_str == "logged_out" || status_str == "needs_auth" {
         self
           .apply_logged_out_state(app, member_key.clone(), view_instance_id)
@@ -3349,6 +3354,7 @@ impl SessionManager {
               &cookie_header,
             )
             .await;
+          let media_count = cached_media.len();
           if !cached_media.is_empty() {
             self
               .update_group_message_media(app, group_id, msg_id, cached_media)
@@ -3368,9 +3374,14 @@ impl SessionManager {
           if !updated_done {
             return None;
           }
+          crate::observability::log_event(
+            "INFO",
+            "group.android_web",
+            &format!("reply done provider={} adapter={} len={} media={}", provider_id_str, adapter.id, clean_text.chars().count(), media_count),
+          );
           return Some(clean_text);
         }
-        "needs_auth" | "waiting_approval" => {
+        "needs_auth" => {
           let final_text = if !text.is_empty() {
             text
           } else if !last_pushed_is_transient {
@@ -3378,6 +3389,12 @@ impl SessionManager {
           } else {
             String::new()
           };
+          let reason = err_opt.unwrap_or_else(|| "检测到登录态失效，请点「前往查看」重新登录后重试".to_string());
+          crate::observability::log_event(
+            "WARN",
+            "group.android_web",
+            &format!("poll needs_auth provider={} adapter={} reason={}", provider_id_str, adapter.id, reason),
+          );
           self
             .update_group_message_state(
               app,
@@ -3385,9 +3402,42 @@ impl SessionManager {
               msg_id,
               GroupReplyStatus::NeedsAuth,
               Some(final_text),
-              Some(Some(
-                err_opt.unwrap_or_else(|| "检测到登录验证或授权确认弹窗，请点「前往查看」处理后重试".to_string()),
-              )),
+              Some(Some(reason)),
+              true,
+            )
+            .await;
+          return None;
+        }
+        "waiting_approval" => {
+          let final_text = if !text.is_empty() {
+            text
+          } else if !last_pushed_is_transient {
+            last_pushed_text
+          } else {
+            String::new()
+          };
+          let summary = res
+            .get("approval")
+            .and_then(|a| a.get("summary"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .or(err_opt)
+            .unwrap_or_else(|| "页面弹出操作确认框，请点「前往查看」确认后重试".to_string());
+          crate::observability::log_event(
+            "WARN",
+            "group.android_web",
+            &format!("poll waiting_approval provider={} adapter={} summary={}", provider_id_str, adapter.id, summary),
+          );
+          self
+            .update_group_message_state(
+              app,
+              group_id,
+              msg_id,
+              GroupReplyStatus::Error,
+              Some(final_text),
+              Some(Some(format!("页面需要确认：{summary}"))),
               true,
             )
             .await;
@@ -3401,6 +3451,12 @@ impl SessionManager {
           } else {
             String::new()
           };
+          let err_detail = err_opt.unwrap_or_else(|| "生成回复失败".to_string());
+          crate::observability::log_event(
+            "WARN",
+            "group.android_web",
+            &format!("poll error provider={} adapter={} err={}", provider_id_str, adapter.id, err_detail),
+          );
           self
             .update_group_message_state(
               app,
@@ -3408,7 +3464,7 @@ impl SessionManager {
               msg_id,
               GroupReplyStatus::Error,
               Some(final_text),
-              Some(Some(err_opt.unwrap_or_else(|| "生成回复失败".to_string()))),
+              Some(Some(err_detail)),
               true,
             )
             .await;

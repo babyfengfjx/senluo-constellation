@@ -286,7 +286,7 @@ pub fn builtin_site_adapters() -> Vec<SiteAdapterConfig> {
       ]),
       new_chat_url: Some("https://chat.deepseek.com/".to_string()),
       thread_url_patterns: svec(&["/a/chat/s/"]),
-      transient_status_words: svec(&["思考中", "深度思考中", "搜索中", "联网搜索中", "Thinking"]),
+      transient_status_words: svec(&["思考中", "深度思考中", "深度思考", "智能搜索", "搜索中", "联网搜索中", "联网搜索", "Thinking"]),
       chat_api_patterns: svec(&["/api/v0/chat/completion", "/api/v0/chat/"]),
       prefer_enter_submit: true,
       async_agent: false,
@@ -378,6 +378,10 @@ pub fn builtin_site_adapters() -> Vec<SiteAdapterConfig> {
         "button[type=\"submit\"]",
         "button[aria-label*=\"发送\"]",
         "button[aria-label*=\"Send\" i]",
+        "[class*=\"send-btn\" i]",
+        "[class*=\"sendBtn\" i]",
+        "[class*=\"send-button\" i]",
+        "[class*=\"submit-btn\" i]",
       ]),
       stop_button_selectors: svec(&[
         "button[aria-label*=\"停止\"]",
@@ -389,6 +393,7 @@ pub fn builtin_site_adapters() -> Vec<SiteAdapterConfig> {
         "[data-role=\"assistant\"]",
         "[data-message-author-role=\"assistant\"]",
         ".markdown-body",
+        "[class*=\"markdown\" i]",
       ]),
       new_chat_selectors: svec(&[
         "button[aria-label*=\"新对话\"]",
@@ -398,7 +403,7 @@ pub fn builtin_site_adapters() -> Vec<SiteAdapterConfig> {
       thread_url_patterns: svec(&["/app/", "/task/", "/session/", "/chat/"]),
       transient_status_words: svec(&["思考中", "执行中", "规划中", "正在处理", "搜索中"]),
       chat_api_patterns: svec(&["/api/", "/chat", "/stream", "/task"]),
-      prefer_enter_submit: true,
+      prefer_enter_submit: false,
       async_agent: true,
     },
     SiteAdapterConfig {
@@ -414,6 +419,11 @@ pub fn builtin_site_adapters() -> Vec<SiteAdapterConfig> {
         "button[type=\"submit\"]",
         "button[aria-label*=\"发送\"]",
         "button[aria-label*=\"Send\" i]",
+        "[class*=\"send-btn\" i]",
+        "[class*=\"sendBtn\" i]",
+        "[class*=\"send-button\" i]",
+        "[class*=\"submit-btn\" i]",
+        "[data-testid*=\"send\" i]",
       ]),
       stop_button_selectors: svec(&[
         "button[aria-label*=\"停止\"]",
@@ -425,6 +435,7 @@ pub fn builtin_site_adapters() -> Vec<SiteAdapterConfig> {
         "[data-role=\"assistant\"]",
         "[data-message-author-role=\"assistant\"]",
         ".markdown-body",
+        "[class*=\"markdown\" i]",
       ]),
       new_chat_selectors: svec(&[
         "button[aria-label*=\"新对话\"]",
@@ -432,9 +443,9 @@ pub fn builtin_site_adapters() -> Vec<SiteAdapterConfig> {
       ]),
       new_chat_url: Some("https://qwenwork.cn/app".to_string()),
       thread_url_patterns: svec(&["/app/", "/chat/", "/session/", "/task/"]),
-      transient_status_words: svec(&["思考中", "深度思考中", "搜索中", "执行中", "正在生成"]),
+      transient_status_words: svec(&["思考中", "深度思考中", "深度思考", "智能搜索", "搜索中", "执行中", "正在生成"]),
       chat_api_patterns: svec(&["/api/", "/chat", "/stream", "/completion"]),
-      prefer_enter_submit: true,
+      prefer_enter_submit: false,
       async_agent: true,
     },
     SiteAdapterConfig {
