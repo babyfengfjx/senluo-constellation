@@ -3622,7 +3622,7 @@ impl SessionManager {
     Ok((webview, view_id))
   }
 
-  #[cfg(desktop)]
+  #[cfg(any(desktop, target_os = "android"))]
   pub(super) fn normalize_url_for_thread(url: &Url) -> String {
     let scheme = url.scheme().to_ascii_lowercase();
     let host = url.host_str().unwrap_or("").to_ascii_lowercase();
@@ -4271,7 +4271,9 @@ impl SessionManager {
       } else {
         None
       };
-    let note_section = if locked.store.settings.ai_note_access_enabled {
+    let note_section = if locked.store.settings.ai_note_access_enabled
+      && note_agent::should_inject_note_prompt(cur_user_text, &recent_group_users, &locked.store.notes)
+    {
       Some(note_agent::build_note_index_prompt(&locked.store.notes))
     } else {
       None
@@ -4463,11 +4465,11 @@ impl SessionManager {
             let peers_joined = peer_labels.join("、");
             if is_hark {
               sys_sections.push(format!(
-                "当前为话题「{topic}」的多方讨论（其余参与方：{peers_joined}），请直接给出你的独立观点。"
+                "当前为话题「{topic}」的多方讨论（其余参与方：{peers_joined}）。请直接输出你的独立结论与差异化判断，省去寒暄客套。"
               ));
             } else {
               sys_sections.push(format!(
-                "[多方讨论背景] 讨论主题：{topic}；同组其他参与方：{peers_joined}（后续如有其他参与方回复会一并附带供参考）。"
+                "[多方讨论背景] 讨论主题：{topic}；同组参与方：{peers_joined}。\n协作原则：直接给核心结论、关键依据与可执行建议，避免客套铺垫或简单复读他人观点。"
               ));
             }
           }
@@ -4547,9 +4549,9 @@ impl SessionManager {
           .collect::<Vec<_>>();
         if !delta_lines.is_empty() {
           let header = if is_hark {
-            "群内其他成员最近回复："
+            "群内其他成员最近回复（仅供参考）："
           } else {
-            "[其他成员增量回复]"
+            "### 队友增量观点（仅供参考，请给出独立判断或补充修正）"
           };
           user_sections.push(format!("{header}\n{}", delta_lines.join("\n")));
         }
@@ -4565,7 +4567,11 @@ impl SessionManager {
         ));
       }
 
-      user_sections.push(format!("问题：\n{clean_question}"));
+      user_sections.push(if is_hark {
+        format!("当前问题：\n{clean_question}")
+      } else {
+        format!("### 当前问题\n{clean_question}")
+      });
       let system_section = sys_sections.join("\n\n");
       let user_section = user_sections.join("\n\n");
       let full_prompt = if system_section.is_empty() {
@@ -4692,8 +4698,6 @@ impl SessionManager {
           }
         }
       }
-    } else if has_shared_ctx || !enabled_skills.is_empty() || my_role.is_some() || my_work_note.is_some() {
-      sys_sections.push("（请继续遵循本会话已提供的背景资料与输出规范）".to_string());
     }
 
     if !is_commander_stage {

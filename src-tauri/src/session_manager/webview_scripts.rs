@@ -1,4 +1,4 @@
-#[cfg(desktop)]
+#[cfg(any(desktop, target_os = "android"))]
 use super::*;
 
 #[cfg(desktop)]
@@ -255,7 +255,7 @@ pub(super) const PROTOCOL_CAPTURE_INIT_JS: &str = r#"(() => {
   } catch (_) {}
 })();"#;
 
-#[cfg(desktop)]
+#[cfg(any(desktop, target_os = "android"))]
 pub(super) const BACKGROUND_RAF_INIT_JS: &str = r#"(() => {
   try {
     if (window !== window.top) return;
@@ -3173,7 +3173,7 @@ pub(super) fn build_new_chat_click_js(adapter: &SiteAdapterConfig) -> String {
     .replace("__ADAPTER__", &adapter_json)
 }
 
-#[cfg(desktop)]
+#[cfg(any(desktop, target_os = "android"))]
 pub(super) fn build_group_attach_file_js(adapter: &SiteAdapterConfig, attachment: &GroupAttachment) -> String {
   let adapter_json = serde_json::to_string(adapter).unwrap_or_else(|_| "{}".to_string());
   let name_json = serde_json::to_string(&attachment.filename).unwrap_or_else(|_| "\"draft.md\"".to_string());
@@ -3315,7 +3315,7 @@ pub(super) fn build_group_attach_file_js(adapter: &SiteAdapterConfig, attachment
     .replace("__CONTENT__", &content_json)
 }
 
-#[cfg(desktop)]
+#[cfg(any(desktop, target_os = "android"))]
 pub(super) fn build_group_attach_binary_files_js(
   adapter: &SiteAdapterConfig,
   attachments: &[crate::protocol_client::DirectUploadAttachment],
@@ -3489,7 +3489,7 @@ pub(super) fn build_group_attach_binary_files_js(
     .replace("__FILES__", &files_json)
 }
 
-#[cfg(desktop)]
+#[cfg(any(desktop, target_os = "android"))]
 pub(super) fn build_group_attach_binary_file_js(
   adapter: &SiteAdapterConfig,
   attachment: &crate::protocol_client::DirectUploadAttachment,
@@ -3497,7 +3497,7 @@ pub(super) fn build_group_attach_binary_file_js(
   build_group_attach_binary_files_js(adapter, std::slice::from_ref(attachment))
 }
 
-#[cfg(desktop)]
+#[cfg(any(desktop, target_os = "android"))]
 pub(super) fn build_group_check_attached_js(adapter: &SiteAdapterConfig, filename: &str) -> String {
   let adapter_json = serde_json::to_string(adapter).unwrap_or_else(|_| "{}".to_string());
   let name_json = serde_json::to_string(filename).unwrap_or_else(|_| "\"\"".to_string());
@@ -3747,7 +3747,7 @@ pub(super) fn build_hark_close_expanded_js() -> String {
     .to_string()
 }
 
-#[cfg(desktop)]
+#[cfg(any(desktop, target_os = "android"))]
 pub(super) fn build_group_send_js(adapter: &SiteAdapterConfig, job_id: &str, prompt_text: &str) -> String {
   let adapter_json = serde_json::to_string(adapter).unwrap_or_else(|_| "{}".to_string());
   let job_json = serde_json::to_string(job_id).unwrap_or_else(|_| "\"\"".to_string());
@@ -4305,7 +4305,7 @@ pub(super) fn build_group_send_js(adapter: &SiteAdapterConfig, job_id: &str, pro
     .replace("__PROMPT__", &prompt_json)
 }
 
-#[cfg(desktop)]
+#[cfg(any(desktop, target_os = "android"))]
 pub(super) fn build_group_poll_js(adapter: &SiteAdapterConfig, job_id: &str) -> String {
   let adapter_json = serde_json::to_string(adapter).unwrap_or_else(|_| "{}".to_string());
   let job_json = serde_json::to_string(job_id).unwrap_or_else(|_| "\"\"".to_string());

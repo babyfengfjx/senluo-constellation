@@ -654,6 +654,97 @@ pub async fn export_diagnostic_file(
 }
 
 #[cfg(target_os = "android")]
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EnsureBgWebviewPayload {
+  pub provider_id: String,
+  pub provider_name: String,
+  pub uuid: String,
+  pub alias: String,
+  pub entry_url: String,
+  pub allowed_hosts: Vec<String>,
+  pub proxy_url: Option<String>,
+  pub timezone: Option<String>,
+  pub timezone_init_script: Option<String>,
+  pub extra_init_script: Option<String>,
+}
+
+#[cfg(target_os = "android")]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EnsureBgWebviewResponse {
+  pub ready: bool,
+  #[serde(default)]
+  pub url: String,
+}
+
+#[cfg(target_os = "android")]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EvalBgWebviewResponse {
+  #[serde(default)]
+  pub result: Option<String>,
+  #[serde(default)]
+  pub url: String,
+}
+
+#[cfg(target_os = "android")]
+pub async fn ensure_background_webview(
+  app: &AppHandle,
+  payload: EnsureBgWebviewPayload,
+) -> Result<EnsureBgWebviewResponse, String> {
+  let bridge = app.state::<MobileSessionBridge<tauri::Wry>>();
+  bridge
+    .0
+    .run_mobile_plugin_async("ensureBackgroundWebview", payload)
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[cfg(target_os = "android")]
+pub async fn eval_background_webview_js(
+  app: &AppHandle,
+  provider_id: &str,
+  uuid: &str,
+  script: &str,
+) -> Result<EvalBgWebviewResponse, String> {
+  let bridge = app.state::<MobileSessionBridge<tauri::Wry>>();
+  bridge
+    .0
+    .run_mobile_plugin_async(
+      "evalBackgroundWebviewJs",
+      serde_json::json!({
+        "providerId": provider_id,
+        "uuid": uuid,
+        "script": script,
+      }),
+    )
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[cfg(target_os = "android")]
+pub async fn discard_background_webview(
+  app: &AppHandle,
+  provider_id: &str,
+  uuid: &str,
+) -> Result<(), String> {
+  let bridge = app.state::<MobileSessionBridge<tauri::Wry>>();
+  bridge
+    .0
+    .run_mobile_plugin_async::<serde_json::Value>(
+      "discardBackgroundWebview",
+      serde_json::json!({
+        "providerId": provider_id,
+        "uuid": uuid,
+      }),
+    )
+    .await
+    .map(|_| ())
+    .map_err(|e| e.to_string())
+}
+
+#[cfg(target_os = "android")]
 pub async fn download_and_install_apk(
   app: &AppHandle,
   url: &str,

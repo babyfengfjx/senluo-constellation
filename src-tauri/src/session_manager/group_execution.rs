@@ -1385,7 +1385,28 @@ impl SessionManager {
             }
             reply
           }
-          #[cfg(not(desktop))]
+          #[cfg(target_os = "android")]
+          {
+            if let Ok(_permit) = Arc::clone(&self.group_worker_semaphore).acquire_owned().await {
+              self
+                .execute_android_webview_member_turn(
+                  app,
+                  group_id,
+                  member_key,
+                  msg_id,
+                  user_msg_id,
+                  raw_user_content,
+                  stage_instruction,
+                  fallback_stage_instruction,
+                  attachment,
+                  hop_depth,
+                )
+                .await
+            } else {
+              None
+            }
+          }
+          #[cfg(all(not(desktop), not(target_os = "android")))]
           {
             let _ = (fallback_stage_instruction, attachment);
             self
@@ -1395,7 +1416,7 @@ impl SessionManager {
                 msg_id,
                 GroupReplyStatus::Error,
                 None,
-                Some(Some("移动端群聊仅支持协议直连成员（Muse / Hark / Cue / 小豆 / Dot）或 OpenAI API 成员，当前账号暂不支持移动端后台网页发送".to_string())),
+                Some(Some("当前移动平台群聊仅支持协议直连成员（Muse / Hark / Cue / 小豆 / Dot）或 OpenAI API 成员".to_string())),
                 true,
               )
               .await;
@@ -2695,6 +2716,750 @@ impl SessionManager {
         GroupReplyStatus::Error,
         Some(String::new()),
         Some(Some("等待回复超时，请切换至该账号页面查看详情".to_string())),
+        true,
+      )
+      .await;
+    None
+  }
+
+  #[cfg(target_os = "android")]
+  async fn eval_android_json(
+    app: &AppHandle,
+    provider_id: &str,
+    uuid: &str,
+    js: &str,
+  ) -> Option<(serde_json::Value, String)> {
+    let resp = tokio::time::timeout(
+      std::time::Duration::from_secs(12),
+      crate::platform::mobile::eval_background_webview_js(app, provider_id, uuid, js),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    let raw = resp.result?;
+    let val = serde_json::from_str::<serde_json::Value>(&raw).ok()?;
+    Some((val, resp.url))
+  }
+
+  #[cfg(target_os = "android")]
+  async fn try_attach_file_in_android_webview(
+    app: &AppHandle,
+    provider_id: &str,
+    uuid: &str,
+    adapter: &SiteAdapterConfig,
+    attachment: &GroupAttachment,
+  ) -> bool {
+    let attach_js = build_group_attach_file_js(adapter, attachment);
+    let dispatched = Self::eval_android_json(app, provider_id, uuid, &attach_js)
+      .await
+      .and_then(|(v, _)| v.get("dispatched").and_then(|b| b.as_bool()))
+      .unwrap_or(false);
+    if !dispatched {
+      return false;
+    }
+    let check_js = build_group_check_attached_js(adapter, &attachment.filename);
+    for _ in 0..6 {
+      tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+      if Self::eval_android_json(app, provider_id, uuid, &check_js)
+        .await
+        .and_then(|(v, _)| v.get("ready").and_then(|b| b.as_bool()))
+        .unwrap_or(false)
+      {
+        return true;
+      }
+    }
+    false
+  }
+
+  #[cfg(target_os = "android")]
+  async fn try_attach_binary_files_in_android_webview(
+    app: &AppHandle,
+    provider_id: &str,
+    uuid: &str,
+    adapter: &SiteAdapterConfig,
+    uploads: &[crate::protocol_client::DirectUploadAttachment],
+  ) -> bool {
+    if uploads.is_empty() {
+      return true;
+    }
+    use base64::Engine as _;
+    let pending_to_load: Vec<crate::protocol_client::DirectUploadAttachment> = uploads.to_vec();
+    let ready_uploads = tokio::task::spawn_blocking(move || {
+      const MAX_WEBVIEW_TOTAL_BYTES: usize = 32 * 1024 * 1024;
+      let mut out = Vec::new();
+      let mut total_bytes: usize = 0;
+      for att in pending_to_load {
+        if !att.data_base64.trim().is_empty() {
+          let approx = (att.data_base64.len() / 4) * 3;
+          if att.data_base64.len() <= 44_000_000
+            && total_bytes.saturating_add(approx) <= MAX_WEBVIEW_TOTAL_BYTES
+          {
+            total_bytes = total_bytes.saturating_add(approx);
+            out.push(att);
+          }
+          continue;
+        }
+        if let Some(lp) = att.local_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+          if let Ok(meta) = std::fs::metadata(lp) {
+            let len = meta.len() as usize;
+            if meta.is_file()
+              && meta.len() <= 24 * 1024 * 1024
+              && total_bytes.saturating_add(len) <= MAX_WEBVIEW_TOTAL_BYTES
+            {
+              if let Ok(bytes) = std::fs::read(lp) {
+                let mut cloned = att.clone();
+                cloned.data_base64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                cloned.size = bytes.len();
+                total_bytes = total_bytes.saturating_add(bytes.len());
+                out.push(cloned);
+              }
+            }
+          }
+        }
+      }
+      out
+    })
+    .await
+    .unwrap_or_default();
+    if ready_uploads.is_empty() {
+      return false;
+    }
+
+    let mut any_ok = false;
+    for att in &ready_uploads {
+      let attach_js = build_group_attach_binary_file_js(adapter, att);
+      let dispatched = Self::eval_android_json(app, provider_id, uuid, &attach_js)
+        .await
+        .and_then(|(v, _)| v.get("dispatched").and_then(|b| b.as_bool()))
+        .unwrap_or(false);
+      if dispatched {
+        any_ok = true;
+        let check_js = build_group_check_attached_js(adapter, &att.name);
+        for _ in 0..8 {
+          tokio::time::sleep(std::time::Duration::from_millis(450)).await;
+          if Self::eval_android_json(app, provider_id, uuid, &check_js)
+            .await
+            .and_then(|(v, _)| v.get("ready").and_then(|b| b.as_bool()))
+            .unwrap_or(false)
+          {
+            break;
+          }
+        }
+      }
+    }
+    any_ok
+  }
+
+  #[cfg(target_os = "android")]
+  #[allow(clippy::too_many_arguments)]
+  pub(super) async fn execute_android_webview_member_turn(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    group_id: &str,
+    member_key: &AccountKey,
+    msg_id: &str,
+    user_msg_id: &str,
+    raw_user_content: &str,
+    stage_instruction: Option<&str>,
+    fallback_stage_instruction: Option<&str>,
+    attachment: Option<&GroupAttachment>,
+    hop_depth: u8,
+  ) -> Option<String> {
+    if !self
+      .update_group_message_state(
+        app,
+        group_id,
+        msg_id,
+        GroupReplyStatus::Sending,
+        None,
+        Some(None),
+        false,
+      )
+      .await
+    {
+      return None;
+    }
+
+    let (account, spec, resolved_proxy_url, app_data_dir, view_instance_id) = {
+      let locked = self.inner.lock().await;
+      let Some(acc) = Self::find_group_member_account_locked(&locked, member_key).cloned() else {
+        drop(locked);
+        self
+          .update_group_message_state(
+            app,
+            group_id,
+            msg_id,
+            GroupReplyStatus::Error,
+            Some(String::new()),
+            Some(Some("未找到该账号配置".to_string())),
+            true,
+          )
+          .await;
+        return None;
+      };
+      let Some(spec) = resolve_provider(&acc.provider_id) else {
+        drop(locked);
+        self
+          .update_group_message_state(
+            app,
+            group_id,
+            msg_id,
+            GroupReplyStatus::Error,
+            Some(String::new()),
+            Some(Some("未找到对应的服务配置".to_string())),
+            true,
+          )
+          .await;
+        return None;
+      };
+      let proxy_res = Self::resolve_account_effective_proxy(&locked.store, &acc)
+        .and_then(|proxy| proxy.as_ref().map(crate::proxy_bridge::resolve_local_http_proxy).transpose());
+      let resolved_proxy = match proxy_res {
+        Ok(proxy) => proxy.map(|u| platform::format_account_proxy(&u)),
+        Err(err) => {
+          drop(locked);
+          self
+            .update_group_message_state(
+              app,
+              group_id,
+              msg_id,
+              GroupReplyStatus::Error,
+              Some(String::new()),
+              Some(Some(err)),
+              true,
+            )
+            .await;
+          return None;
+        }
+      };
+      let app_data_dir = locked.app_data_dir.clone();
+      let view_id = self.next_view_id.fetch_add(1, Ordering::SeqCst);
+      (acc, spec, resolved_proxy, app_data_dir, view_id)
+    };
+
+    // 若账号配置了独立代理，串行占用 Android 进程级 ProxyController，避免与其他代理账号串线；
+    // 无独立代理的直连账号全并发执行。
+    let _proxy_guard = if resolved_proxy_url.is_some() {
+      Some(Arc::clone(&self.android_proxy_webview_mutex).lock_owned().await)
+    } else {
+      None
+    };
+
+    let mut timezone_init_script = Self::build_mobile_session_init_script(
+      account.timezone.as_deref(),
+      self.auto_approve.load(Ordering::SeqCst),
+    );
+    let mobile_profile_dir = app_data_dir.join("profiles").join(&account.uuid);
+    if let Some(ls_restore_js) = Self::build_local_storage_restore_js(&mobile_profile_dir) {
+      timezone_init_script = Some(match timezone_init_script {
+        Some(existing) if !existing.trim().is_empty() => format!("{existing}\n{ls_restore_js}"),
+        _ => ls_restore_js,
+      });
+    }
+
+    let provider_id_str = account.provider_id.as_str().to_string();
+    let uuid_str = account.uuid.clone();
+    let payload = crate::platform::mobile::EnsureBgWebviewPayload {
+      provider_id: provider_id_str.clone(),
+      provider_name: spec.info.short_name.clone(),
+      uuid: uuid_str.clone(),
+      alias: account.alias.clone(),
+      entry_url: spec.info.entry_url.clone(),
+      allowed_hosts: spec.allowed_hosts.clone(),
+      proxy_url: resolved_proxy_url.clone(),
+      timezone: account.timezone.clone(),
+      timezone_init_script,
+      extra_init_script: Some(BACKGROUND_RAF_INIT_JS.to_string()),
+    };
+
+    let ready_resp = match tokio::time::timeout(
+      std::time::Duration::from_secs(20),
+      crate::platform::mobile::ensure_background_webview(app, payload),
+    )
+    .await
+    {
+      Ok(Ok(r)) => r,
+      Ok(Err(err)) => {
+        self
+          .update_group_message_state(
+            app,
+            group_id,
+            msg_id,
+            GroupReplyStatus::Error,
+            Some(String::new()),
+            Some(Some(format!("启动后台网页失败：{err}"))),
+            true,
+          )
+          .await;
+        return None;
+      }
+      Err(_) => {
+        self
+          .update_group_message_state(
+            app,
+            group_id,
+            msg_id,
+            GroupReplyStatus::Error,
+            Some(String::new()),
+            Some(Some("后台网页加载超时，请前往查看页面状态后重试".to_string())),
+            true,
+          )
+          .await;
+        return None;
+      }
+    };
+
+    // 等待 SPA 水合就绪，避免首次冷启动找不到输入框
+    tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+
+    let Some((_, _, prompt_text, mut fingerprint, mut context_ids)) = self
+      .build_turn_prompt_for_member(
+        group_id,
+        member_key,
+        view_instance_id,
+        msg_id,
+        user_msg_id,
+        raw_user_content,
+        stage_instruction,
+        hop_depth,
+      )
+      .await
+    else {
+      return None;
+    };
+
+    let live_url = if !ready_resp.url.trim().is_empty() {
+      ready_resp.url.clone()
+    } else {
+      spec.info.entry_url.clone()
+    };
+    let host = Url::parse(&live_url)
+      .ok()
+      .and_then(|u| u.host_str().map(ToString::to_string))
+      .unwrap_or_default();
+    let adapter = site_adapters::resolve_adapter_for_host(&app_data_dir, &host);
+
+    let mut effective_prompt_text = prompt_text;
+    let turn_uploads: Vec<crate::protocol_client::DirectUploadAttachment> = self
+      .load_turn_attachments_for_msg(group_id, msg_id, user_msg_id, hop_depth, true)
+      .await
+      .into_iter()
+      .map(|(att, _)| att)
+      .collect();
+    if let Some(att) = attachment {
+      let attached_ok = Self::try_attach_file_in_android_webview(
+        app,
+        &provider_id_str,
+        &uuid_str,
+        &adapter,
+        att,
+      )
+      .await;
+      if !attached_ok {
+        if let Some(fb_stage) = fallback_stage_instruction {
+          if let Some((_, _, fb_prompt, fb_fingerprint, fb_context_ids)) = self
+            .build_turn_prompt_for_member(
+              group_id,
+              member_key,
+              view_instance_id,
+              msg_id,
+              user_msg_id,
+              raw_user_content,
+              Some(fb_stage),
+              hop_depth,
+            )
+            .await
+          {
+            effective_prompt_text = fb_prompt;
+            fingerprint = fb_fingerprint;
+            context_ids = fb_context_ids;
+          }
+        }
+      }
+      if !turn_uploads.is_empty() {
+        let _ = Self::try_attach_binary_files_in_android_webview(
+          app,
+          &provider_id_str,
+          &uuid_str,
+          &adapter,
+          &turn_uploads,
+        )
+        .await;
+      }
+    } else if !turn_uploads.is_empty() {
+      let _ = Self::try_attach_binary_files_in_android_webview(
+        app,
+        &provider_id_str,
+        &uuid_str,
+        &adapter,
+        &turn_uploads,
+      )
+      .await;
+    }
+
+    if let Err(error) = self
+      .store_group_submission(group_id, msg_id, None, true, Some(&effective_prompt_text))
+      .await
+    {
+      self
+        .update_group_message_state(
+          app,
+          group_id,
+          msg_id,
+          GroupReplyStatus::Error,
+          None,
+          Some(Some(error)),
+          true,
+        )
+        .await;
+      return None;
+    }
+
+    let send_js = build_group_send_js(&adapter, msg_id, &effective_prompt_text);
+    let mut send_res_opt = None;
+    for attempt in 0..24 {
+      let Some((send_res, _)) =
+        Self::eval_android_json(app, &provider_id_str, &uuid_str, &send_js).await
+      else {
+        break;
+      };
+      let ok = send_res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+      let status_str = send_res.get("status").and_then(|v| v.as_str()).unwrap_or("error");
+      if ok || status_str != "no_composer" || attempt == 23 {
+        send_res_opt = Some(send_res);
+        break;
+      }
+      tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+
+    if let Some(send_res) =
+      send_res_opt.filter(|result| result.get("ok").and_then(|v| v.as_bool()) != Some(true))
+    {
+      let status_str = send_res.get("status").and_then(|v| v.as_str()).unwrap_or("error");
+      if matches!(status_str, "no_composer" | "logged_out" | "needs_auth" | "page_error") {
+        let _ = self.store_group_submission(group_id, msg_id, None, false, None).await;
+      }
+      let err_msg = send_res
+        .get("error")
+        .and_then(|v| v.as_str())
+        .filter(|error| !error.trim().is_empty())
+        .unwrap_or("向该账号网页发送消息失败，请点击「前往查看」确认登录状态")
+        .to_string();
+      let final_status = if status_str == "logged_out" || status_str == "needs_auth" {
+        self
+          .apply_logged_out_state(app, member_key.clone(), view_instance_id)
+          .await;
+        GroupReplyStatus::NeedsAuth
+      } else if status_str == "page_error" {
+        self
+          .apply_page_error_state(app, member_key.clone(), view_instance_id, err_msg.clone())
+          .await;
+        GroupReplyStatus::Error
+      } else {
+        GroupReplyStatus::Error
+      };
+      self
+        .update_group_message_state(
+          app,
+          group_id,
+          msg_id,
+          final_status,
+          Some(String::new()),
+          Some(Some(err_msg)),
+          true,
+        )
+        .await;
+      return None;
+    }
+
+    if !self
+      .update_group_message_state(
+        app,
+        group_id,
+        msg_id,
+        GroupReplyStatus::Streaming,
+        Some(String::new()),
+        Some(None),
+        false,
+      )
+      .await
+    {
+      return None;
+    }
+
+    let poll_js = build_group_poll_js(&adapter, msg_id);
+    let mut last_pushed_text = String::new();
+    let mut last_pushed_is_transient = false;
+    let mut poll_eval_misses = 0usize;
+    let mut delivered_context = Some(context_ids);
+
+    for _ in 0..380 {
+      tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+      let res = match Self::eval_android_json(app, &provider_id_str, &uuid_str, &poll_js).await {
+        Some((v, _)) => {
+          poll_eval_misses = 0;
+          v
+        }
+        None => {
+          poll_eval_misses += 1;
+          if poll_eval_misses < 6 {
+            continue;
+          }
+          let _ = crate::platform::mobile::discard_background_webview(
+            app,
+            &provider_id_str,
+            &uuid_str,
+          )
+          .await;
+          self
+            .update_group_message_state(
+              app,
+              group_id,
+              msg_id,
+              GroupReplyStatus::Error,
+              Some(if last_pushed_is_transient {
+                String::new()
+              } else {
+                last_pushed_text
+              }),
+              Some(Some("后台网页已关闭或刷新，连接中断".to_string())),
+              true,
+            )
+            .await;
+          return None;
+        }
+      };
+
+      let state = res.get("state").and_then(|v| v.as_str()).unwrap_or("streaming");
+      let is_transient = res.get("transient").and_then(|v| v.as_bool()).unwrap_or(false);
+      let raw_text = res
+        .get("text")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+      let text = if is_transient {
+        raw_text
+      } else {
+        Self::clean_extracted_reply_text(&raw_text)
+      };
+      let err_opt = res
+        .get("error")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+      if state == "done" || (!is_transient && !text.is_empty() && state == "streaming") {
+        if let Some(c_ids) = delivered_context.take() {
+          self
+            .record_group_context_delivery(
+              group_id,
+              member_key,
+              msg_id,
+              view_instance_id,
+              fingerprint,
+              c_ids,
+            )
+            .await;
+        }
+      }
+
+      match state {
+        "stalled_retry" => {
+          self
+            .update_group_message_state(
+              app,
+              group_id,
+              msg_id,
+              GroupReplyStatus::Error,
+              Some(String::new()),
+              Some(Some("发送后页面仍在发送中未发出，请前往查看页面网络后重试".to_string())),
+              true,
+            )
+            .await;
+          return None;
+        }
+        "done" => {
+          let final_text = if !text.is_empty() {
+            text
+          } else if !last_pushed_is_transient {
+            last_pushed_text
+          } else {
+            String::new()
+          };
+          let collected_media: Vec<GroupMediaAttachment> = res
+            .get("media")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+              arr
+                .iter()
+                .filter_map(|item| {
+                  let url = item.get("url")?.as_str()?.trim();
+                  if url.is_empty() {
+                    return None;
+                  }
+                  let mime_type = item
+                    .get("mimeType")
+                    .and_then(|v| v.as_str())
+                    .map(ToString::to_string);
+                  let name = item
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .map(ToString::to_string);
+                  let raw_kind = item
+                    .get("kind")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("file");
+                  let kind = crate::protocol_client::classify_media_kind(
+                    url,
+                    mime_type.as_deref(),
+                    name.as_deref(),
+                  );
+                  let final_kind = if raw_kind != "file" { raw_kind } else { kind };
+                  Some(GroupMediaAttachment {
+                    kind: final_kind.to_string(),
+                    url: url.to_string(),
+                    mime_type,
+                    name,
+                    local_path: None,
+                    text_preview: None,
+                    size_bytes: None,
+                    sync_blob_sha256: None,
+                  })
+                })
+                .collect()
+            })
+            .unwrap_or_default();
+          let base_key = base_account_key(member_key);
+          let proxy_url_opt = {
+            let locked = self.inner.lock().await;
+            Self::find_group_member_account_locked(&locked, member_key)
+              .and_then(|acc| Self::resolve_account_effective_proxy(&locked.store, acc).ok().flatten())
+          };
+          let cookie_header = self
+            .read_protocol_cookie_header_for_key(app, &base_key)
+            .await
+            .unwrap_or_default();
+          let (clean_text, cached_media) = self
+            .process_reply_text_and_media(
+              final_text,
+              collected_media,
+              &base_key.provider_id,
+              proxy_url_opt.as_ref(),
+              &cookie_header,
+            )
+            .await;
+          if !cached_media.is_empty() {
+            self
+              .update_group_message_media(app, group_id, msg_id, cached_media)
+              .await;
+          }
+          let updated_done = self
+            .update_group_message_state(
+              app,
+              group_id,
+              msg_id,
+              GroupReplyStatus::Done,
+              Some(clean_text.clone()),
+              Some(None),
+              true,
+            )
+            .await;
+          if !updated_done {
+            return None;
+          }
+          return Some(clean_text);
+        }
+        "needs_auth" | "waiting_approval" => {
+          let final_text = if !text.is_empty() {
+            text
+          } else if !last_pushed_is_transient {
+            last_pushed_text
+          } else {
+            String::new()
+          };
+          self
+            .update_group_message_state(
+              app,
+              group_id,
+              msg_id,
+              GroupReplyStatus::NeedsAuth,
+              Some(final_text),
+              Some(Some(
+                err_opt.unwrap_or_else(|| "检测到登录验证或授权确认弹窗，请点「前往查看」处理后重试".to_string()),
+              )),
+              true,
+            )
+            .await;
+          return None;
+        }
+        "error" => {
+          let final_text = if !text.is_empty() {
+            text
+          } else if !last_pushed_is_transient {
+            last_pushed_text
+          } else {
+            String::new()
+          };
+          self
+            .update_group_message_state(
+              app,
+              group_id,
+              msg_id,
+              GroupReplyStatus::Error,
+              Some(final_text),
+              Some(Some(err_opt.unwrap_or_else(|| "生成回复失败".to_string()))),
+              true,
+            )
+            .await;
+          return None;
+        }
+        _ => {
+          if !is_transient && !text.is_empty() && text != last_pushed_text {
+            last_pushed_text = text.clone();
+            last_pushed_is_transient = false;
+            if !self
+              .update_group_message_state(
+                app,
+                group_id,
+                msg_id,
+                GroupReplyStatus::Streaming,
+                Some(text),
+                None,
+                false,
+              )
+              .await
+            {
+              return None;
+            }
+          }
+        }
+      }
+    }
+
+    if !last_pushed_text.is_empty() && !last_pushed_is_transient {
+      self
+        .update_group_message_state(
+          app,
+          group_id,
+          msg_id,
+          GroupReplyStatus::Error,
+          Some(last_pushed_text),
+          Some(Some("回复尚未完成，请点「前往查看」确认或重试".to_string())),
+          true,
+        )
+        .await;
+      return None;
+    }
+
+    self
+      .update_group_message_state(
+        app,
+        group_id,
+        msg_id,
+        GroupReplyStatus::Error,
+        Some(String::new()),
+        Some(Some("等待回复超时，请点「前往查看」确认页面状态".to_string())),
         true,
       )
       .await;

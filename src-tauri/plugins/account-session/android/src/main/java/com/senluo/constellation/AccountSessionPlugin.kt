@@ -205,6 +205,33 @@ class ExportProfileCookiesArgs {
 }
 
 @InvokeArg
+class EnsureBgWebviewArgs {
+    var providerId: String = ""
+    var providerName: String = ""
+    var uuid: String = ""
+    var alias: String = ""
+    var entryUrl: String = ""
+    var allowedHosts: Array<String> = emptyArray()
+    var proxyUrl: String? = null
+    var timezone: String? = null
+    var timezoneInitScript: String? = null
+    var extraInitScript: String? = null
+}
+
+@InvokeArg
+class EvalBgWebviewArgs {
+    var providerId: String = ""
+    var uuid: String = ""
+    var script: String = ""
+}
+
+@InvokeArg
+class DiscardBgWebviewArgs {
+    var providerId: String = ""
+    var uuid: String = ""
+}
+
+@InvokeArg
 class OpenExternalUrlArgs {
     var url: String = ""
 }
@@ -756,6 +783,104 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
         activity.runOnUiThread {
             AccountSessionCoordinator.currentActivityIfMatching(args.switchSeq)
                 ?.evaluateMainWebViewJs(args.script)
+            invoke.resolve(JSObject())
+        }
+    }
+
+    @Command
+    fun ensureBackgroundWebview(invoke: Invoke) {
+        val args = invoke.parseArgs(EnsureBgWebviewArgs::class.java)
+        val settled = java.util.concurrent.atomic.AtomicBoolean(false)
+        activity.runOnUiThread {
+            try {
+                val compActivity = activity as? ComponentActivity
+                if (compActivity == null || compActivity.isFinishing || compActivity.isDestroyed) {
+                    if (settled.compareAndSet(false, true)) {
+                        invoke.reject(AccountSessionLanguage.text("应用宿主未就绪", "Host activity is unavailable"))
+                    }
+                    return@runOnUiThread
+                }
+                var host = overlayHost
+                if (host == null || !host.isHostActive) {
+                    host = AccountWebOverlayHost(compActivity)
+                    overlayHost = host
+                }
+                val spec = AndroidAccountSessionSpec(
+                    providerId = args.providerId,
+                    providerName = args.providerName,
+                    uuid = args.uuid,
+                    alias = args.alias,
+                    autoAlias = false,
+                    entryUrl = args.entryUrl,
+                    allowedHosts = args.allowedHosts.toList(),
+                    timezone = args.timezone,
+                    timezoneInitScript = args.timezoneInitScript,
+                    proxyUrl = args.proxyUrl,
+                    switchSeq = 0L,
+                    viewInstanceId = 0L,
+                    isColdStart = false,
+                    desktopBridgeScript = null,
+                )
+                host.ensureBackgroundWebview(spec, args.extraInitScript) { ready, url, error ->
+                    if (!settled.compareAndSet(false, true)) return@ensureBackgroundWebview
+                    if (ready) {
+                        invoke.resolve(
+                            JSObject().apply {
+                                put("ready", true)
+                                put("url", url)
+                            },
+                        )
+                    } else {
+                        invoke.reject(error ?: AccountSessionLanguage.text("启动后台网页失败", "Failed to start background webview"))
+                    }
+                }
+            } catch (t: Throwable) {
+                if (settled.compareAndSet(false, true)) {
+                    invoke.reject(t.message ?: t.javaClass.simpleName)
+                }
+            }
+        }
+    }
+
+    @Command
+    fun evalBackgroundWebviewJs(invoke: Invoke) {
+        val args = invoke.parseArgs(EvalBgWebviewArgs::class.java)
+        val settled = java.util.concurrent.atomic.AtomicBoolean(false)
+        activity.runOnUiThread {
+            try {
+                val host = overlayHost
+                if (host == null || !host.isHostActive) {
+                    if (settled.compareAndSet(false, true)) {
+                        invoke.reject(AccountSessionLanguage.text("后台容器未初始化", "Background container is not ready"))
+                    }
+                    return@runOnUiThread
+                }
+                host.evalBackgroundWebviewJs(args.providerId, args.uuid, args.script) { result, url, error ->
+                    if (!settled.compareAndSet(false, true)) return@evalBackgroundWebviewJs
+                    if (error != null) {
+                        invoke.reject(error)
+                    } else {
+                        invoke.resolve(
+                            JSObject().apply {
+                                if (result != null) put("result", result)
+                                put("url", url)
+                            },
+                        )
+                    }
+                }
+            } catch (t: Throwable) {
+                if (settled.compareAndSet(false, true)) {
+                    invoke.reject(t.message ?: t.javaClass.simpleName)
+                }
+            }
+        }
+    }
+
+    @Command
+    fun discardBackgroundWebview(invoke: Invoke) {
+        val args = invoke.parseArgs(DiscardBgWebviewArgs::class.java)
+        activity.runOnUiThread {
+            runCatching { overlayHost?.discardBackgroundWebview(args.providerId, args.uuid) }
             invoke.resolve(JSObject())
         }
     }

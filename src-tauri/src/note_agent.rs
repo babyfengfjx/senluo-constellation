@@ -12,6 +12,45 @@ pub struct ParsedNoteAction {
   pub pinned: Option<bool>,
 }
 
+pub fn should_inject_note_prompt(
+  current_user_text: &str,
+  recent_user_texts: &[&str],
+  notes: &[NoteRecord],
+) -> bool {
+  if notes.iter().any(|n| n.pinned) {
+    return true;
+  }
+  const INTENT_KEYWORDS: [&str; 22] = [
+    "笔记",
+    "记下来",
+    "记录到",
+    "存到",
+    "存入",
+    "备忘",
+    "沉淀",
+    "归档",
+    "翻一下",
+    "查笔记",
+    "读笔记",
+    "写笔记",
+    "删笔记",
+    "改笔记",
+    "笔记本",
+    "note_action",
+    "notebook",
+    "save note",
+    "write note",
+    "read note",
+    "my notes",
+    "take note",
+  ];
+  let has_intent = |raw: &str| {
+    let lower = raw.to_lowercase();
+    INTENT_KEYWORDS.iter().any(|kw| lower.contains(kw))
+  };
+  has_intent(current_user_text) || recent_user_texts.iter().any(|t| has_intent(t))
+}
+
 pub fn build_note_index_prompt(notes: &[NoteRecord]) -> String {
   let mut sorted: Vec<&NoteRecord> = notes.iter().collect();
   sorted.sort_by(|a, b| {
@@ -54,7 +93,7 @@ pub fn build_note_index_prompt(notes: &[NoteRecord]) -> String {
   }
 
   format!(
-    "[全局笔记本目录]\n{}\n\n[笔记本读写协议]\n当且仅当用户明确要求读取、记录、整理、修改或删除笔记，或需要把重要结论沉淀到笔记本时，可在回复中附带 ```note_action 代码块（普通问答不要随意修改笔记）：\n- 新建：{{\"action\":\"create\",\"title\":\"标题\",\"content\":\"Markdown正文\",\"tags\":[\"标签\"],\"pinned\":false}}\n- 追加：{{\"action\":\"append\",\"noteId\":\"笔记ID\",\"title\":\"或按标题匹配\",\"content\":\"追加内容\"}}\n- 改写（需用户确认）：{{\"action\":\"replace\",\"noteId\":\"笔记ID\",\"title\":\"可选新标题\",\"content\":\"完整新正文\",\"tags\":[\"可选\"]}}\n- 删除（需用户确认）：{{\"action\":\"delete\",\"noteId\":\"笔记ID\",\"title\":\"或按标题匹配\"}}\n- 读取全文（系统会自动把全文回喂给你继续作答）：{{\"action\":\"read\",\"noteId\":\"笔记ID\",\"title\":\"或按标题匹配\"}}\n支持单对象、JSON 数组或 {{\"actions\":[...]}}，单次回复最多执行 5 个动作。",
+    "[全局笔记本目录]\n{}\n\n[笔记本协议] 仅当用户明确要求读写/记录笔记时附带 ```note_action JSON 块（普通问答勿输出）：create(title,content,tags,pinned) / append(noteId|title,content) / replace(noteId|title,content) / delete(noteId|title) / read(noteId|title)，单次最多 5 项。",
     lines.join("\n")
   )
 }

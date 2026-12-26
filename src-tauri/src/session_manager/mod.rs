@@ -53,7 +53,7 @@ const LEFT_PANE_WIDTH: f64 = 340.0;
 const DESKTOP_WEBVIEW_TOP_OFFSET: f64 = 130.0;
 #[cfg(desktop)]
 const DESKTOP_RIGHT_DRAWER_WIDTH: f64 = 258.0;
-#[cfg(desktop)]
+#[cfg(any(desktop, target_os = "android"))]
 const GROUP_MAX_CONCURRENT_WORKERS: usize = 6;
 #[cfg(desktop)]
 const MAX_CONCURRENT_PREWARMS: usize = 3;
@@ -1147,8 +1147,10 @@ pub struct SessionManager {
   recent_downloads: std::sync::Mutex<HashMap<u64, PathBuf>>,
   #[cfg(desktop)]
   download_directory: std::sync::RwLock<Option<PathBuf>>,
-  #[cfg(desktop)]
+  #[cfg(any(desktop, target_os = "android"))]
   group_worker_semaphore: Arc<tokio::sync::Semaphore>,
+  #[cfg(target_os = "android")]
+  android_proxy_webview_mutex: Arc<tokio::sync::Mutex<()>>,
   #[cfg(windows)]
   windows_cookie_read_semaphore: Arc<tokio::sync::Semaphore>,
   protocol_cookie_read_lock: tokio::sync::Mutex<()>,
@@ -1349,8 +1351,10 @@ impl SessionManager {
       recent_downloads: std::sync::Mutex::new(HashMap::new()),
       #[cfg(desktop)]
       download_directory: std::sync::RwLock::new(loaded.store.settings.download_directory.clone()),
-      #[cfg(desktop)]
+      #[cfg(any(desktop, target_os = "android"))]
       group_worker_semaphore: Arc::new(tokio::sync::Semaphore::new(GROUP_MAX_CONCURRENT_WORKERS)),
+      #[cfg(target_os = "android")]
+      android_proxy_webview_mutex: Arc::new(tokio::sync::Mutex::new(())),
       #[cfg(windows)]
       windows_cookie_read_semaphore: Arc::new(tokio::sync::Semaphore::new(2)),
       protocol_cookie_read_lock: tokio::sync::Mutex::new(()),

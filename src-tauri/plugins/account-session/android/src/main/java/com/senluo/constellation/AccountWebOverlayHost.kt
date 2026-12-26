@@ -151,7 +151,13 @@ class AccountWebOverlayHost(
     private val hotPages = LinkedHashMap<Pair<String, String>, HotPageEntry>(16, 0.75f, true)
     private val activeSpecByView = IdentityHashMap<WebView, AndroidAccountSessionSpec>()
     private val mainLoadFailedByView = IdentityHashMap<WebView, Boolean>()
+    private val bgReadyWaiters = IdentityHashMap<WebView, MutableList<(Boolean, String, String?) -> Unit>>()
+    private val bgCommitDelayRunnables = IdentityHashMap<WebView, Runnable>()
+    private val bgTimeoutRunnables = IdentityHashMap<WebView, Runnable>()
+    private val bgExtraInitInstalled = IdentityHashMap<WebView, Boolean>()
+    private val bgGroupKeys = HashSet<Pair<String, String>>()
 
+    private lateinit var backgroundWorkerContainer: FrameLayout
     private lateinit var overlayRoot: OverlayRootLayout
     private lateinit var contentFrame: FrameLayout
     private lateinit var mainWebContainer: FrameLayout
@@ -620,6 +626,18 @@ class AccountWebOverlayHost(
         }
 
         val contentRoot = hostActivity.findViewById<ViewGroup>(android.R.id.content)
+        backgroundWorkerContainer = FrameLayout(hostActivity).apply {
+            visibility = View.GONE
+            isClickable = false
+            isFocusable = false
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+        }
+        // 挂载在 android.R.id.content 最底层（Tauri 主 WebView 正后方），保持真实视口尺寸，零视觉闪烁且不拦截触摸
+        contentRoot?.addView(backgroundWorkerContainer, 0)
         contentRoot?.addView(overlayRoot)
         overlayRoot.viewTreeObserver.addOnWindowFocusChangeListener(windowFocusListener)
     }
@@ -701,6 +719,7 @@ class AccountWebOverlayHost(
         clearAndroidProxyOverride()
         downloadExecutor.shutdownNow()
         probeExecutor.shutdownNow()
+        runCatching { (backgroundWorkerContainer.parent as? ViewGroup)?.removeView(backgroundWorkerContainer) }
         runCatching { (overlayRoot.parent as? ViewGroup)?.removeView(overlayRoot) }
         AccountSessionCoordinator.detachHost(this)
     }
@@ -900,17 +919,21 @@ class AccountWebOverlayHost(
 
         if (view == null) return
         if (canKeep && spec != null) {
-            // 极速热驻留：留在 mainWebContainer 内只切 GONE，不 stopLoading、不 onPause、不 removeView，
-            // 让正在流式回复的 Muse 账号可在后台继续收完回复，切回零闪烁 < 16ms！
-            view.visibility = View.GONE
-            view.isFocusable = false
-            view.isFocusableInTouchMode = false
-            view.clearFocus()
             val key = spec.providerId to spec.uuid
             val entry = hotPages[key]
             if (entry != null && entry.view === view) {
                 entry.committedUrl = view.url ?: entry.committedUrl
                 entry.committedAuthority = view.url?.let(Uri::parse)?.encodedAuthority ?: entry.committedAuthority
+            }
+            view.clearFocus()
+            view.isFocusable = false
+            view.isFocusableInTouchMode = false
+            if (bgGroupKeys.contains(key)) {
+                // 该账号正在参与后台群聊：切回底层隐形全尺寸容器保持 DOM 可见与流式输出
+                mountViewIntoBackgroundWorker(view)
+            } else {
+                // 极速热驻留：留在 mainWebContainer 内只切 GONE，不 stopLoading、不 onPause
+                view.visibility = View.GONE
             }
             trimHotPages(maxHotPagesLimit, protectKey = key)
         } else {
@@ -922,10 +945,47 @@ class AccountWebOverlayHost(
         }
     }
 
+    private fun mountViewIntoBackgroundWorker(view: WebView) {
+        if (view.parent !== backgroundWorkerContainer) {
+            runCatching { (view.parent as? ViewGroup)?.removeView(view) }
+            backgroundWorkerContainer.addView(
+                view,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                ),
+            )
+        }
+        view.visibility = View.VISIBLE
+        view.isFocusable = false
+        view.isFocusableInTouchMode = false
+        view.clearFocus()
+        backgroundWorkerContainer.visibility = View.VISIBLE
+    }
+
+    private fun refreshBackgroundContainerVisibility() {
+        if (::backgroundWorkerContainer.isInitialized) {
+            backgroundWorkerContainer.visibility =
+                if (backgroundWorkerContainer.childCount > 0) View.VISIBLE else View.GONE
+        }
+    }
+
+    private fun completeBgWaiters(view: WebView, ready: Boolean, url: String, error: String? = null) {
+        bgCommitDelayRunnables.remove(view)?.let { uiHandler.removeCallbacks(it) }
+        bgTimeoutRunnables.remove(view)?.let { uiHandler.removeCallbacks(it) }
+        val waiters = bgReadyWaiters.remove(view) ?: return
+        for (cb in waiters) {
+            runCatching { cb(ready, url, error) }
+        }
+    }
+
     private fun destroySingleWebView(view: WebView) {
+        completeBgWaiters(view, false, "", AccountSessionLanguage.text("后台页面已释放", "Background page released"))
         activeSpecByView.remove(view)
         mainLoadFailedByView.remove(view)
+        bgExtraInitInstalled.remove(view)
         runCatching { (view.parent as? ViewGroup)?.removeView(view) }
+        refreshBackgroundContainerVisibility()
         runCatching { view.stopLoading() }
         runCatching { view.onPause() }
         runCatching { view.setDownloadListener(null) }
@@ -961,7 +1021,12 @@ class AccountWebOverlayHost(
         currentSpec = null
         committedAuthority = null
         mainInputEnabled = false
+        bgGroupKeys.clear()
         mainWebContainer.removeAllViews()
+        if (::backgroundWorkerContainer.isInitialized) {
+            backgroundWorkerContainer.removeAllViews()
+            backgroundWorkerContainer.visibility = View.GONE
+        }
     }
 
     @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
@@ -1020,6 +1085,7 @@ class AccountWebOverlayHost(
             }
             if (wv.parent !== mainWebContainer) {
                 runCatching { (wv.parent as? ViewGroup)?.removeView(wv) }
+                refreshBackgroundContainerVisibility()
                 mainWebContainer.addView(
                     wv,
                     FrameLayout.LayoutParams(
@@ -1106,217 +1172,7 @@ class AccountWebOverlayHost(
                 isPopup = false,
             )
 
-            created.webViewClient = object : WebViewClient() {
-                override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
-                    val activeSpec = activeSpecByView[view] ?: return
-                    mainLoadFailedByView[view] = false
-                    if (view === mainWebView && currentSpec === activeSpec) {
-                        committedAuthority = null
-                    }
-                    activeSpec.timezoneInitScript?.takeIf { it.isNotBlank() }?.let { tzScript ->
-                        runCatching { view.evaluateJavascript(tzScript, null) }
-                    }
-                }
-
-                override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
-                    val activeSpec = activeSpecByView[view] ?: return
-                    if (request.isForMainFrame) {
-                        mainLoadFailedByView[view] = true
-                        if (view === mainWebView && currentSpec === activeSpec) {
-                            committedAuthority = null
-                        }
-                    }
-                }
-
-                override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, errorResponse: WebResourceResponse) {
-                    val activeSpec = activeSpecByView[view] ?: return
-                    if (request.isForMainFrame) {
-                        mainLoadFailedByView[view] = true
-                        if (view === mainWebView && currentSpec === activeSpec) {
-                            committedAuthority = null
-                        }
-                    }
-                }
-
-                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                    val activeSpec = activeSpecByView[view] ?: return request.isForMainFrame
-                    if (tryHandleOAuthCallbackUri(activeSpec, request.url)) {
-                        return true
-                    }
-                    val scheme = request.url?.scheme?.lowercase() ?: ""
-                    if (scheme !in setOf("http", "https", "about", "blob", "data")) {
-                        return true
-                    }
-                    if (!request.isForMainFrame) {
-                        return false
-                    }
-                    if (!ownsMainView(view, activeSpec)) {
-                        // 驻留在后台的页面不允许擅自顶层跳外链，但允许同站 SPA/重定向正常完成
-                        return !AccountSessionCoordinator.hostMatchesAllowed(request.url, activeSpec.allowedHosts)
-                    }
-                    return decideMainFrameOverride(view, activeSpec, request, isPopup = false)
-                }
-
-                override fun onPageCommitVisible(view: WebView, url: String) {
-                    val activeSpec = activeSpecByView[view] ?: return
-                    val uri = Uri.parse(url)
-                    val loadFailed = mainLoadFailedByView[view] == true
-                    val auth = if (loadFailed) null else uri.encodedAuthority
-                    val k = activeSpec.providerId to activeSpec.uuid
-                    hotPages[k]?.let { entry ->
-                        if (entry.view === view) {
-                            entry.committedUrl = url
-                            entry.committedAuthority = auth
-                        }
-                    }
-                    if (!ownsMainView(view, activeSpec)) return
-                    val boundOk = if (supportsMultiProfile()) {
-                        runCatching { WebViewCompat.getProfile(view).name }.getOrDefault("") == activeSpec.uuid
-                    } else {
-                        LegacyCookieVault.activeUuid(appContext) == activeSpec.uuid
-                    }
-                    if (!boundOk || !AccountSessionCoordinator.hostMatchesAllowed(uri, activeSpec.allowedHosts)) {
-                        AccountSessionCoordinator.emitSessionFailed(
-                            activeSpec.switchSeq,
-                            activeSpec.viewInstanceId,
-                            AccountSessionLanguage.text(
-                                "顶层页面来源或资料归属核验未通过，已回退管理页",
-                                "Top-level page origin or profile ownership check failed",
-                            ),
-                        )
-                        closeAndFinishFromManager(keepPage = false)
-                        return
-                    }
-                    committedAuthority = auth
-                    AccountSessionCoordinator.emitPageCommitVisible(activeSpec, url)
-                }
-
-                override fun onPageFinished(view: WebView, url: String?) {
-                    val activeSpec = activeSpecByView[view] ?: return
-                    runCatching { view.evaluateJavascript(AccountWebActivity.buildDarkModeInitScriptStatic(isDarkUi()), null) }
-                    runCatching { view.evaluateJavascript(AccountWebActivity.BLOB_DOWNLOAD_INIT_SCRIPT, null) }
-                    snapshotLegacyVaultIfNeeded(activeSpec, url)
-                    activeSpec.desktopBridgeScript?.takeIf { it.isNotBlank() }?.let { bridgeJs ->
-                        runCatching { view.evaluateJavascript(bridgeJs, null) }
-                    }
-                    if (!ownsMainView(view, activeSpec)) return
-                    val runnable = identityProbeRunnable
-                    if (runnable != null && mainInputEnabled &&
-                        hostActivity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
-                        !probeAwaitingConfirm
-                    ) {
-                        uiHandler.removeCallbacks(runnable)
-                        uiHandler.post(runnable)
-                    }
-                }
-
-                override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-                    val activeSpec = activeSpecByView[view]
-                    val k = activeSpec?.let { it.providerId to it.uuid }
-                    if (k != null && hotPages[k]?.view === view) {
-                        hotPages.remove(k)
-                    }
-                    if (view === mainWebView && activeSpec != null && currentSpec === activeSpec) {
-                        destroySingleWebView(view)
-                        mainWebView = null
-                        AccountSessionCoordinator.emitSessionFailed(
-                            activeSpec.switchSeq,
-                            activeSpec.viewInstanceId,
-                            AccountSessionLanguage.text(
-                                "账号页面已被系统回收，请重新打开",
-                                "Account page was reclaimed by the system. Please reopen.",
-                            ),
-                        )
-                        closeAndFinishFromManager(keepPage = false)
-                    } else {
-                        destroySingleWebView(view)
-                    }
-                    return true
-                }
-            }
-
-            created.webChromeClient = object : WebChromeClient() {
-                override fun onCreateWindow(
-                    view: WebView,
-                    isDialog: Boolean,
-                    isUserGesture: Boolean,
-                    resultMsg: Message?,
-                ): Boolean {
-                    val activeSpec = activeSpecByView[view] ?: return false
-                    if (!isUserGesture || resultMsg == null || popupWebView != null) {
-                        return false
-                    }
-                    if (!ownsMainView(view, activeSpec)) return false
-                    return createBoundAuthPopup(activeSpec, resultMsg)
-                }
-
-                override fun onPermissionRequest(request: PermissionRequest) {
-                    uiHandler.post { handleWebPermissionRequest(request) }
-                }
-
-                override fun onPermissionRequestCanceled(request: PermissionRequest) {
-                    if (pendingWebPermissionRequest === request) {
-                        pendingWebPermissionRequest = null
-                        pendingWebPermissionAllowedResources = null
-                    }
-                }
-
-                override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
-                    if (view == null) {
-                        callback?.onCustomViewHidden()
-                        return
-                    }
-                    hideFullscreenCustomView()
-                    customView = view
-                    customViewCallback = callback
-                    fullscreenContainer.removeAllViews()
-                    fullscreenContainer.addView(
-                        view,
-                        FrameLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                        ),
-                    )
-                    fullscreenContainer.visibility = View.VISIBLE
-                }
-
-                override fun onHideCustomView() {
-                    hideFullscreenCustomView()
-                }
-
-                override fun onShowFileChooser(
-                    webView: WebView,
-                    filePathCallback: ValueCallback<Array<Uri>>,
-                    fileChooserParams: FileChooserParams?,
-                ): Boolean {
-                    val activeSpec = activeSpecByView[webView]
-                    if (activeSpec == null || !ownsMainView(webView, activeSpec)) {
-                        filePathCallback.onReceiveValue(null)
-                        return true
-                    }
-                    cancelPendingFileChooser()
-                    pendingFilePathCallback = filePathCallback
-                    val allowMultiple = fileChooserParams?.mode == FileChooserParams.MODE_OPEN_MULTIPLE
-                    val primaryIntent = runCatching {
-                        fileChooserParams?.createIntent()?.apply {
-                            if (allowMultiple) putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-                        }
-                    }.getOrNull()
-                    if (primaryIntent != null && runCatching { fileChooserLauncher.launch(primaryIntent) }.isSuccess) {
-                        return true
-                    }
-                    val fallbackIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
-                        addCategory(Intent.CATEGORY_OPENABLE)
-                        type = "*/*"
-                        if (allowMultiple) putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-                    }
-                    if (runCatching { fileChooserLauncher.launch(fallbackIntent) }.isSuccess) {
-                        return true
-                    }
-                    cancelPendingFileChooser()
-                    return false
-                }
-            }
+            attachMainWebViewClients(created)
 
             mainWebView = created
             mainWebContainer.addView(
@@ -1369,6 +1225,415 @@ class AccountWebOverlayHost(
             )
             hideOverlaySurface()
         }
+    }
+
+    private fun attachMainWebViewClients(created: WebView) {
+        created.webViewClient = object : WebViewClient() {
+            override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+                val activeSpec = activeSpecByView[view] ?: return
+                mainLoadFailedByView[view] = false
+                if (view === mainWebView && currentSpec === activeSpec) {
+                    committedAuthority = null
+                }
+                activeSpec.timezoneInitScript?.takeIf { it.isNotBlank() }?.let { tzScript ->
+                    runCatching { view.evaluateJavascript(tzScript, null) }
+                }
+            }
+
+            override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+                val activeSpec = activeSpecByView[view] ?: return
+                if (request.isForMainFrame) {
+                    mainLoadFailedByView[view] = true
+                    if (view === mainWebView && currentSpec === activeSpec) {
+                        committedAuthority = null
+                    }
+                }
+            }
+
+            override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, errorResponse: WebResourceResponse) {
+                val activeSpec = activeSpecByView[view] ?: return
+                if (request.isForMainFrame) {
+                    mainLoadFailedByView[view] = true
+                    if (view === mainWebView && currentSpec === activeSpec) {
+                        committedAuthority = null
+                    }
+                }
+            }
+
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                val activeSpec = activeSpecByView[view] ?: return request.isForMainFrame
+                if (tryHandleOAuthCallbackUri(activeSpec, request.url)) {
+                    return true
+                }
+                val scheme = request.url?.scheme?.lowercase() ?: ""
+                if (scheme !in setOf("http", "https", "about", "blob", "data")) {
+                    return true
+                }
+                if (!request.isForMainFrame) {
+                    return false
+                }
+                if (!ownsMainView(view, activeSpec)) {
+                    // 后台群聊页面允许同站重定向/SPA 导航正常完成，禁止跳外部未知域名
+                    return !AccountSessionCoordinator.hostMatchesAllowed(request.url, activeSpec.allowedHosts)
+                }
+                return decideMainFrameOverride(view, activeSpec, request, isPopup = false)
+            }
+
+            override fun onPageCommitVisible(view: WebView, url: String) {
+                val activeSpec = activeSpecByView[view] ?: return
+                val uri = Uri.parse(url)
+                val loadFailed = mainLoadFailedByView[view] == true
+                val auth = if (loadFailed) null else uri.encodedAuthority
+                val k = activeSpec.providerId to activeSpec.uuid
+                hotPages[k]?.let { entry ->
+                    if (entry.view === view) {
+                        entry.committedUrl = url
+                        entry.committedAuthority = auth
+                    }
+                }
+                if (bgReadyWaiters.containsKey(view)) {
+                    bgCommitDelayRunnables.remove(view)?.let { uiHandler.removeCallbacks(it) }
+                    val delayed = Runnable {
+                        if (bgReadyWaiters.containsKey(view)) {
+                            completeBgWaiters(view, true, view.url ?: url, null)
+                        }
+                    }
+                    bgCommitDelayRunnables[view] = delayed
+                    uiHandler.postDelayed(delayed, 1100L)
+                }
+                if (!ownsMainView(view, activeSpec)) return
+                val boundOk = if (supportsMultiProfile()) {
+                    runCatching { WebViewCompat.getProfile(view).name }.getOrDefault("") == activeSpec.uuid
+                } else {
+                    LegacyCookieVault.activeUuid(appContext) == activeSpec.uuid
+                }
+                if (!boundOk || !AccountSessionCoordinator.hostMatchesAllowed(uri, activeSpec.allowedHosts)) {
+                    AccountSessionCoordinator.emitSessionFailed(
+                        activeSpec.switchSeq,
+                        activeSpec.viewInstanceId,
+                        AccountSessionLanguage.text(
+                            "顶层页面来源或资料归属核验未通过，已回退管理页",
+                            "Top-level page origin or profile ownership check failed",
+                        ),
+                    )
+                    closeAndFinishFromManager(keepPage = false)
+                    return
+                }
+                committedAuthority = auth
+                AccountSessionCoordinator.emitPageCommitVisible(activeSpec, url)
+            }
+
+            override fun onPageFinished(view: WebView, url: String?) {
+                val activeSpec = activeSpecByView[view] ?: return
+                runCatching { view.evaluateJavascript(AccountWebActivity.buildDarkModeInitScriptStatic(isDarkUi()), null) }
+                runCatching { view.evaluateJavascript(AccountWebActivity.BLOB_DOWNLOAD_INIT_SCRIPT, null) }
+                snapshotLegacyVaultIfNeeded(activeSpec, url)
+                activeSpec.desktopBridgeScript?.takeIf { it.isNotBlank() }?.let { bridgeJs ->
+                    runCatching { view.evaluateJavascript(bridgeJs, null) }
+                }
+                if (bgReadyWaiters.containsKey(view)) {
+                    completeBgWaiters(view, true, url ?: view.url ?: activeSpec.entryUrl, null)
+                }
+                if (!ownsMainView(view, activeSpec)) return
+                val runnable = identityProbeRunnable
+                if (runnable != null && mainInputEnabled &&
+                    hostActivity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+                    !probeAwaitingConfirm
+                ) {
+                    uiHandler.removeCallbacks(runnable)
+                    uiHandler.post(runnable)
+                }
+            }
+
+            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                val activeSpec = activeSpecByView[view]
+                val k = activeSpec?.let { it.providerId to it.uuid }
+                if (k != null && hotPages[k]?.view === view) {
+                    hotPages.remove(k)
+                }
+                if (view === mainWebView && activeSpec != null && currentSpec === activeSpec) {
+                    destroySingleWebView(view)
+                    mainWebView = null
+                    AccountSessionCoordinator.emitSessionFailed(
+                        activeSpec.switchSeq,
+                        activeSpec.viewInstanceId,
+                        AccountSessionLanguage.text(
+                            "账号页面已被系统回收，请重新打开",
+                            "Account page was reclaimed by the system. Please reopen.",
+                        ),
+                    )
+                    closeAndFinishFromManager(keepPage = false)
+                } else {
+                    destroySingleWebView(view)
+                }
+                return true
+            }
+        }
+
+        created.webChromeClient = object : WebChromeClient() {
+            override fun onCreateWindow(
+                view: WebView,
+                isDialog: Boolean,
+                isUserGesture: Boolean,
+                resultMsg: Message?,
+            ): Boolean {
+                val activeSpec = activeSpecByView[view] ?: return false
+                if (!isUserGesture || resultMsg == null || popupWebView != null) {
+                    return false
+                }
+                if (!ownsMainView(view, activeSpec)) return false
+                return createBoundAuthPopup(activeSpec, resultMsg)
+            }
+
+            override fun onPermissionRequest(request: PermissionRequest) {
+                uiHandler.post { handleWebPermissionRequest(request) }
+            }
+
+            override fun onPermissionRequestCanceled(request: PermissionRequest) {
+                if (pendingWebPermissionRequest === request) {
+                    pendingWebPermissionRequest = null
+                    pendingWebPermissionAllowedResources = null
+                }
+            }
+
+            override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                if (view == null) {
+                    callback?.onCustomViewHidden()
+                    return
+                }
+                hideFullscreenCustomView()
+                customView = view
+                customViewCallback = callback
+                fullscreenContainer.removeAllViews()
+                fullscreenContainer.addView(
+                    view,
+                    FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                    ),
+                )
+                fullscreenContainer.visibility = View.VISIBLE
+            }
+
+            override fun onHideCustomView() {
+                hideFullscreenCustomView()
+            }
+
+            override fun onShowFileChooser(
+                webView: WebView,
+                filePathCallback: ValueCallback<Array<Uri>>,
+                fileChooserParams: FileChooserParams?,
+            ): Boolean {
+                val activeSpec = activeSpecByView[webView]
+                if (activeSpec == null || !ownsMainView(webView, activeSpec)) {
+                    filePathCallback.onReceiveValue(null)
+                    return true
+                }
+                cancelPendingFileChooser()
+                pendingFilePathCallback = filePathCallback
+                val allowMultiple = fileChooserParams?.mode == FileChooserParams.MODE_OPEN_MULTIPLE
+                val primaryIntent = runCatching {
+                    fileChooserParams?.createIntent()?.apply {
+                        if (allowMultiple) putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                    }
+                }.getOrNull()
+                if (primaryIntent != null && runCatching { fileChooserLauncher.launch(primaryIntent) }.isSuccess) {
+                    return true
+                }
+                val fallbackIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "*/*"
+                    if (allowMultiple) putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                }
+                if (runCatching { fileChooserLauncher.launch(fallbackIntent) }.isSuccess) {
+                    return true
+                }
+                cancelPendingFileChooser()
+                return false
+            }
+        }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
+    fun ensureBackgroundWebview(
+        spec: AndroidAccountSessionSpec,
+        extraInitScript: String?,
+        onDone: (ready: Boolean, url: String, error: String?) -> Unit,
+    ) {
+        if (!isHostActive) {
+            onDone(false, "", AccountSessionLanguage.text("宿主页面未就绪", "Host activity is not active"))
+            return
+        }
+        if (!supportsMultiProfile()) {
+            onDone(
+                false,
+                "",
+                AccountSessionLanguage.text(
+                    "当前系统 Android WebView 不支持多 Profile 隔离，无法后台并行发送",
+                    "System Android WebView does not support Multi-Profile isolation for background sending",
+                ),
+            )
+            return
+        }
+        val key = spec.providerId to spec.uuid
+        val cleanedProxy = spec.proxyUrl?.trim()?.trimEnd('/').orEmpty()
+        val normTz = spec.timezone?.trim().orEmpty()
+        val dark = isDarkUi()
+        bgGroupKeys.add(key)
+
+        val existing = hotPages[key]
+        if (existing != null && isHotEntryReusable(existing, spec)) {
+            val wv = existing.view
+            hotPages[key]
+            if (wv !== mainWebView) {
+                activeSpecByView[wv] = spec
+                mountViewIntoBackgroundWorker(wv)
+            }
+            if (!extraInitScript.isNullOrBlank() && bgExtraInitInstalled[wv] != true) {
+                bgExtraInitInstalled[wv] = true
+                runCatching { wv.evaluateJavascript(extraInitScript, null) }
+            }
+            applyAndroidProxyIfNeeded(spec) {
+                if (!isHostActive) {
+                    onDone(false, "", "Host destroyed")
+                    return@applyAndroidProxyIfNeeded
+                }
+                runCatching { wv.onResume() }
+                onDone(true, wv.url ?: existing.committedUrl ?: spec.entryUrl, null)
+            }
+            return
+        }
+
+        if (existing != null) {
+            if (existing.view !== mainWebView) {
+                hotPages.remove(key)
+                destroySingleWebView(existing.view)
+            } else {
+                // 前台正好展示该账号且正在加载中，等待它就绪即可
+                val wv = existing.view
+                val list = bgReadyWaiters.getOrPut(wv) { mutableListOf() }
+                list.add(onDone)
+                return
+            }
+        }
+
+        var wv: WebView? = null
+        try {
+            val created = WebView(hostActivity)
+            wv = created
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                runCatching {
+                    created.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+                }
+            }
+            WebViewCompat.setProfile(created, spec.uuid)
+            val actualProfile = WebViewCompat.getProfile(created).name
+            if (actualProfile != spec.uuid) {
+                runCatching { created.destroy() }
+                onDone(false, "", AccountSessionLanguage.text("Android WebView Profile 核对失败", "Android WebView profile verification failed"))
+                return
+            }
+            activeSpecByView[created] = spec
+            mainLoadFailedByView[created] = false
+            created.setOnTouchListener { v, _ -> v !== mainWebView || !mainInputEnabled }
+
+            configureAccountWebView(
+                wv = created,
+                spec = spec,
+                supportMultipleWindows = true,
+                applyInitialSettings = true,
+                isPopup = false,
+            )
+            if (!extraInitScript.isNullOrBlank()) {
+                bgExtraInitInstalled[created] = true
+                if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                    runCatching {
+                        WebViewCompat.addDocumentStartJavaScript(created, extraInitScript, setOf("*"))
+                    }
+                }
+            }
+            attachMainWebViewClients(created)
+            mountViewIntoBackgroundWorker(created)
+            hotPages[key] = HotPageEntry(
+                key = key,
+                view = created,
+                darkApplied = dark,
+                proxyUrl = cleanedProxy,
+                timezone = normTz,
+            )
+            trimHotPages(maxHotPagesLimit, protectKey = key)
+
+            val list = bgReadyWaiters.getOrPut(created) { mutableListOf() }
+            list.add(onDone)
+            val timeoutTask = Runnable {
+                if (bgReadyWaiters.containsKey(created)) {
+                    val curUrl = created.url.orEmpty().ifBlank { spec.entryUrl }
+                    completeBgWaiters(created, true, curUrl, null)
+                }
+            }
+            bgTimeoutRunnables[created] = timeoutTask
+            uiHandler.postDelayed(timeoutTask, 15_000L)
+
+            applyAndroidProxyIfNeeded(spec) {
+                if (!isHostActive || hotPages[key]?.view !== created) {
+                    completeBgWaiters(created, false, "", AccountSessionLanguage.text("后台会话已取消", "Background session cancelled"))
+                    return@applyAndroidProxyIfNeeded
+                }
+                created.loadUrl(spec.entryUrl)
+            }
+        } catch (t: Throwable) {
+            if (wv != null) {
+                hotPages.remove(key)
+                destroySingleWebView(wv)
+            }
+            onDone(false, "", t.message ?: t.javaClass.simpleName)
+        }
+    }
+
+    fun evalBackgroundWebviewJs(
+        providerId: String,
+        uuid: String,
+        script: String,
+        onDone: (result: String?, url: String, error: String?) -> Unit,
+    ) {
+        if (!isHostActive) {
+            onDone(null, "", "Host inactive")
+            return
+        }
+        val key = providerId to uuid
+        val wv = hotPages[key]?.view
+            ?: mainWebView?.takeIf { currentSpec?.providerId == providerId && currentSpec?.uuid == uuid }
+        if (wv == null) {
+            onDone(null, "", AccountSessionLanguage.text("后台网页实例不存在", "Background webview not found"))
+            return
+        }
+        runCatching {
+            wv.evaluateJavascript(script) { raw ->
+                val decoded = if (raw.isNullOrBlank() || raw == "null") {
+                    null
+                } else {
+                    runCatching {
+                        val v = JSONTokener(raw).nextValue()
+                        when (v) {
+                            is String -> v
+                            else -> raw
+                        }
+                    }.getOrDefault(raw)
+                }
+                onDone(decoded, wv.url.orEmpty(), null)
+            }
+        }.onFailure { t ->
+            onDone(null, wv.url.orEmpty(), t.message ?: t.javaClass.simpleName)
+        }
+    }
+
+    fun discardBackgroundWebview(providerId: String, uuid: String) {
+        val key = providerId to uuid
+        bgGroupKeys.remove(key)
+        val entry = hotPages[key] ?: return
+        if (entry.view === mainWebView && isOverlayVisible) return
+        hotPages.remove(key)
+        destroySingleWebView(entry.view)
     }
 
     private fun isSupportedAndroidProxyRule(rule: String): Boolean {
