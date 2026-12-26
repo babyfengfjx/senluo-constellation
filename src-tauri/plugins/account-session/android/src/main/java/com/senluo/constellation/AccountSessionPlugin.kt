@@ -34,6 +34,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.webkit.WebViewDatabase
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
@@ -752,19 +753,48 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
                     return@runOnUiThread
                 }
                 if (AccountSessionCoordinator.isUuidActive(args.uuid)) {
-                    invoke.reject(AccountSessionLanguage.text("目标 Profile 视图尚未销毁", "Target profile view is still active"))
-                    return@runOnUiThread
+                    runCatching {
+                        AccountSessionCoordinator.currentActiveActivity()
+                            ?.closeAndFinishFromManager(keepPage = false)
+                    }
                 }
                 RecentAccountPages.discardProfile(args.uuid)
                 val store = ProfileStore.getInstance()
-                if (store.allProfileNames.contains(args.uuid)) {
-                    val deleted = store.deleteProfile(args.uuid)
-                    if (!deleted) {
-                        invoke.reject(AccountSessionLanguage.text("系统 Profile 正在被占用，待下次启动重试", "System profile is busy; retry after restart"))
-                        return@runOnUiThread
+                if (!store.allProfileNames.contains(args.uuid)) {
+                    invoke.resolve(JSObject())
+                    return@runOnUiThread
+                }
+                val deleted = runCatching { store.deleteProfile(args.uuid) }.getOrDefault(false)
+                if (deleted) {
+                    invoke.resolve(JSObject())
+                    return@runOnUiThread
+                }
+                // Android Chromium 进程内若仍持有该 Profile 引用，deleteProfile 会抛出
+                // "Cannot delete in-use profile"；改为原地彻底清空该 Profile 的 Cookie/WebStorage/定位权限，
+                // 避免账号永久卡在 pending_cleanup 无法重新登录。
+                val profile = runCatching { store.getProfile(args.uuid) }.getOrNull()
+                if (profile == null) {
+                    invoke.resolve(JSObject())
+                    return@runOnUiThread
+                }
+                runCatching { profile.webStorage.deleteAllData() }
+                runCatching { profile.geolocationPermissions.clearAll() }
+                runCatching { WebViewDatabase.getInstance(activity).clearHttpAuthUsernamePassword() }
+                val cm = profile.cookieManager
+                runCatching { cm.removeSessionCookies(null) }
+                var resolved = false
+                val finish = {
+                    if (!resolved) {
+                        resolved = true
+                        runCatching { cm.flush() }
+                        invoke.resolve(JSObject())
                     }
                 }
-                invoke.resolve(JSObject())
+                runCatching {
+                    cm.removeAllCookies { finish() }
+                }.onFailure {
+                    finish()
+                }
             } catch (t: Throwable) {
                 invoke.reject(t.message ?: AccountSessionLanguage.text("删除 Android Profile 失败", "Failed to delete Android profile"))
             }

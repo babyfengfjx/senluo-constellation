@@ -1166,6 +1166,7 @@ impl SessionManager {
           .iter()
           .any(|n| n.enabled && n.id == node_id)
       };
+      let prev_pool_tz = prev_pool.as_ref().and_then(|p| p.timezone.clone());
       for acc in &mut locked.store.accounts {
         let key_tuple = (acc.provider_id.clone(), acc.uuid.clone());
         let should_bind = target_set.contains(&key_tuple);
@@ -1190,6 +1191,17 @@ impl SessionManager {
             }
             changed = true;
             modified_fields = true;
+          } else if prev_pool_tz != timezone {
+            // 代理池联动默认时区被修改或清空时，同步更新/清除由此代理池继承的账号时区
+            if prev_pool_tz.is_some() && acc.timezone == prev_pool_tz {
+              acc.timezone = timezone.clone();
+              changed = true;
+              modified_fields = true;
+            } else if acc.timezone.is_none() && timezone.is_some() {
+              acc.timezone = timezone.clone();
+              changed = true;
+              modified_fields = true;
+            }
           }
           if let Some(ref map) = explicit_assignments {
             if let Some(desired_raw) = map.get(&key_tuple) {
@@ -1223,6 +1235,10 @@ impl SessionManager {
         } else if was_bound {
           acc.proxy_pool_id = None;
           acc.proxy_pool_node_id = None;
+          // 账号解绑代理池时，自动清除由该代理池带入的默认时区
+          if prev_pool_tz.is_some() && acc.timezone == prev_pool_tz {
+            acc.timezone = None;
+          }
           modified_fields = true;
           affected_keys.push(AccountKey {
             provider_id: acc.provider_id.clone(),
@@ -1404,6 +1420,12 @@ impl SessionManager {
   ) -> Result<ManagerSnapshot, String> {
     let snap = {
       let mut locked = self.inner.lock().await;
+      let deleted_pool_tz = locked
+        .store
+        .proxy_pools
+        .iter()
+        .find(|p| p.id == pool_id)
+        .and_then(|p| p.timezone.clone());
       locked.store.proxy_pools.retain(|p| p.id != pool_id);
       if locked.store.settings.relay_proxy.pool_id.as_deref() == Some(pool_id) {
         locked.store.settings.relay_proxy.pool_id = None;
@@ -1424,6 +1446,9 @@ impl SessionManager {
         if acc.proxy_pool_id.as_deref() == Some(pool_id) {
           acc.proxy_pool_id = None;
           acc.proxy_pool_node_id = None;
+          if deleted_pool_tz.is_some() && acc.timezone == deleted_pool_tz {
+            acc.timezone = None;
+          }
           affected_keys.push(AccountKey {
             provider_id: acc.provider_id.clone(),
             uuid: acc.uuid.clone(),

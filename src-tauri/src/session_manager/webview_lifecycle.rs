@@ -1412,9 +1412,18 @@ impl SessionManager {
           return Err(format!("{} 尚未开放应用内嵌", spec.info.name));
         }
         if locked.store.pending_cleanup.contains(&key) {
-          self.hide_foreground_slot(app, next_seq, &mut locked).await;
-          locked.notice = Some("该账号正在清理本地资料，请稍后重试或重新创建".to_string());
-          return Ok(Self::snapshot_from_locked(&locked));
+          drop(locked);
+          if self.delete_profile_for_key(app, &key.uuid).await.is_ok() {
+            let mut relocked = self.inner.lock().await;
+            relocked.store.pending_cleanup.retain(|k| k != &key);
+            relocked.persist_or_notify(MessageWrites::Unchanged);
+            locked = relocked;
+          } else {
+            let mut relocked = self.inner.lock().await;
+            self.hide_foreground_slot(app, next_seq, &mut relocked).await;
+            relocked.notice = Some("该账号正在清理本地资料，请稍后重试或重新创建".to_string());
+            return Ok(Self::snapshot_from_locked(&relocked));
+          }
         }
         let Some(acc) = locked
           .store
