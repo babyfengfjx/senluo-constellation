@@ -38,6 +38,7 @@ const PASSWORD_HASH_CONCURRENCY: usize = 4;
 pub enum RegisterMode {
   FirstOnly,
   True,
+  InviteOnly,
   False,
 }
 
@@ -45,6 +46,7 @@ impl RegisterMode {
   pub fn parse(raw: &str) -> Self {
     match raw.trim().to_ascii_lowercase().as_str() {
       "true" | "1" | "yes" | "open" => Self::True,
+      "invite" | "invite_only" | "inviteonly" => Self::InviteOnly,
       "false" | "0" | "no" | "closed" => Self::False,
       _ => Self::FirstOnly,
     }
@@ -191,9 +193,49 @@ impl AppState {
           PRIMARY KEY(user_id, sha256),
           FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
         );
+
+        CREATE TABLE IF NOT EXISTS invite_codes (
+          id TEXT PRIMARY KEY,
+          code_hash TEXT UNIQUE NOT NULL,
+          code_tail TEXT NOT NULL,
+          note TEXT NOT NULL DEFAULT '',
+          created_by TEXT NOT NULL,
+          created_at_ms INTEGER NOT NULL,
+          expires_at_ms INTEGER,
+          max_uses INTEGER NOT NULL DEFAULT 1,
+          used_count INTEGER NOT NULL DEFAULT 0,
+          used_by_user_id TEXT,
+          used_at_ms INTEGER,
+          revoked_at_ms INTEGER,
+          FOREIGN KEY(created_by) REFERENCES users(id)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_invite_created_by ON invite_codes(created_by);
         "#,
       )
       .map_err(|e| format!("failed to initialize sqlite schema: {e}"))?;
+
+    // 幂等为既有 users 表补齐邀请溯源列
+    {
+      let mut existing_cols = HashSet::new();
+      if let Ok(mut stmt) = conn.prepare("PRAGMA table_info(users)") {
+        if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(1)) {
+          for col in rows.flatten() {
+            existing_cols.insert(col);
+          }
+        }
+      }
+      if !existing_cols.contains("invited_by") {
+        conn
+          .execute("ALTER TABLE users ADD COLUMN invited_by TEXT", [])
+          .map_err(|e| format!("failed to migrate users.invited_by: {e}"))?;
+      }
+      if !existing_cols.contains("invite_code_id") {
+        conn
+          .execute("ALTER TABLE users ADD COLUMN invite_code_id TEXT", [])
+          .map_err(|e| format!("failed to migrate users.invite_code_id: {e}"))?;
+      }
+    }
 
     Ok(Arc::new(Self {
       db: Mutex::new(conn),
@@ -314,6 +356,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
     .route("/v1/auth/logout", post(logout_handler))
     .route("/v1/auth/change-password", post(change_password_handler))
     .route("/v1/sync/reset-e2ee", post(reset_e2ee_handler))
+    .route("/v1/invites", get(list_invites_handler).post(create_invite_handler))
+    .route("/v1/invites/:invite_id", delete(revoke_invite_handler))
     .layer(DefaultBodyLimit::max(64 * 1024));
 
   let data_routes = Router::new()
@@ -637,16 +681,116 @@ fn upsert_device_session(
   Ok((device_id, token))
 }
 
+fn is_owner_user(conn: &Connection, user_id: &str) -> bool {
+  conn
+    .query_row(
+      "SELECT id FROM users ORDER BY created_at_ms ASC, id ASC LIMIT 1",
+      [],
+      |r| r.get::<_, String>(0),
+    )
+    .optional()
+    .ok()
+    .flatten()
+    .is_some_and(|first_id| first_id == user_id)
+}
+
+fn has_any_invite_codes(conn: &Connection) -> bool {
+  conn
+    .query_row("SELECT EXISTS(SELECT 1 FROM invite_codes LIMIT 1)", [], |r| {
+      r.get::<_, i64>(0)
+    })
+    .map(|v| v != 0)
+    .unwrap_or(false)
+}
+
+fn requires_invite_code(config: &ServerConfig, conn: &Connection, has_users: bool) -> bool {
+  if config.invite_code.is_some() {
+    return true;
+  }
+  match config.allow_register {
+    RegisterMode::InviteOnly => has_users,
+    RegisterMode::True => has_users && has_any_invite_codes(conn),
+    RegisterMode::FirstOnly | RegisterMode::False => false,
+  }
+}
+
+fn normalize_db_invite_code(raw: &str) -> String {
+  raw.trim().to_ascii_uppercase()
+}
+
+fn matches_env_invite_code(config: &ServerConfig, raw: &str) -> bool {
+  let Some(expected_invite) = config.invite_code.as_deref() else {
+    return false;
+  };
+  let provided = raw.trim();
+  if provided.is_empty() {
+    return false;
+  }
+  let provided_digest = Sha256::digest(provided.as_bytes());
+  let expected_digest = Sha256::digest(expected_invite.as_bytes());
+  constant_time_eq(&provided_digest, &expected_digest)
+}
+
+fn generate_invite_code() -> (String, String, String) {
+  let mut raw = [0u8; 6];
+  OsRng.fill_bytes(&mut raw);
+  let mut hex = String::with_capacity(12);
+  for b in raw {
+    use std::fmt::Write as _;
+    let _ = write!(&mut hex, "{b:02X}");
+  }
+  let plaintext = format!("SENLUO-{}-{}", &hex[0..6], &hex[6..12]);
+  let code_hash = sha256_hex(plaintext.as_bytes());
+  let code_tail = hex[8..12].to_string();
+  (plaintext, code_hash, code_tail)
+}
+
+fn compute_invite_status(
+  used_count: i64,
+  max_uses: i64,
+  expires_at_ms: Option<i64>,
+  revoked_at_ms: Option<i64>,
+  now: i64,
+) -> &'static str {
+  if revoked_at_ms.is_some() {
+    "revoked"
+  } else if used_count >= max_uses {
+    "used"
+  } else if expires_at_ms.is_some_and(|exp| exp <= now) {
+    "expired"
+  } else {
+    "unused"
+  }
+}
+
+fn clean_invite_note(raw: Option<&str>) -> String {
+  raw
+    .unwrap_or("")
+    .trim()
+    .chars()
+    .filter(|c| !c.is_control())
+    .take(80)
+    .collect()
+}
+
 async fn health_handler(State(state): State<Arc<AppState>>) -> Response {
-  let has_users = state
+  let (has_users, req_invite) = state
     .db
     .lock()
     .ok()
-    .and_then(|c| c.query_row("SELECT EXISTS(SELECT 1 FROM users LIMIT 1)", [], |r| r.get::<_, i64>(0)).ok())
-    .map(|v| v != 0)
-    .unwrap_or(false);
+    .map(|c| {
+      let hu = c
+        .query_row("SELECT EXISTS(SELECT 1 FROM users LIMIT 1)", [], |r| {
+          r.get::<_, i64>(0)
+        })
+        .map(|v| v != 0)
+        .unwrap_or(false);
+      let ri = requires_invite_code(&state.config, &c, hu);
+      (hu, ri)
+    })
+    .unwrap_or((false, state.config.invite_code.is_some()));
   let registration_open = match state.config.allow_register {
-    RegisterMode::True => true,
+    RegisterMode::True | RegisterMode::InviteOnly => true,
     RegisterMode::False => false,
     RegisterMode::FirstOnly => !has_users,
   };
@@ -656,9 +800,205 @@ async fn health_handler(State(state): State<Arc<AppState>>) -> Response {
     "allowRegister": state.config.allow_register,
     "registrationOpen": registration_open,
     "hasUsers": has_users,
-    "requiresInviteCode": state.config.invite_code.is_some(),
+    "requiresInviteCode": req_invite,
   }))
   .into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CreateInviteReq {
+  #[serde(default)]
+  note: Option<String>,
+  #[serde(default)]
+  expires_in_days: Option<u64>,
+}
+
+async fn create_invite_handler(
+  State(state): State<Arc<AppState>>,
+  headers: HeaderMap,
+  Json(req): Json<CreateInviteReq>,
+) -> Response {
+  let authed = match authenticate_request(&state, &headers, None) {
+    Ok(a) => a,
+    Err(resp) => return resp,
+  };
+  let note = clean_invite_note(req.note.as_deref());
+  let now = now_ms() as i64;
+  let expires_at_ms: Option<i64> = match req.expires_in_days {
+    Some(0) => None,
+    Some(days) => {
+      let clamped = days.clamp(1, 365) as i64;
+      Some(now.saturating_add(clamped.saturating_mul(86_400_000)))
+    }
+    None => Some(now.saturating_add(7 * 86_400_000)),
+  };
+
+  let conn = match state.db.lock() {
+    Ok(c) => c,
+    Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "db_lock", "服务繁忙"),
+  };
+  if !is_owner_user(&conn, &authed.user_id) {
+    return json_error(StatusCode::FORBIDDEN, "not_owner", "仅主账号可生成邀请码");
+  }
+  let active_unused: i64 = conn
+    .query_row(
+      "SELECT COUNT(*) FROM invite_codes WHERE created_by = ?1 AND used_count < max_uses AND revoked_at_ms IS NULL AND (expires_at_ms IS NULL OR expires_at_ms > ?2)",
+      params![authed.user_id, now],
+      |r| r.get(0),
+    )
+    .unwrap_or(0);
+  if active_unused >= 200 {
+    return json_error(
+      StatusCode::TOO_MANY_REQUESTS,
+      "invite_quota_exceeded",
+      "当前有效未使用邀请码数量已达上限（200），请先撤销不再需要的邀请码",
+    );
+  }
+
+  let invite_id = Uuid::new_v4().to_string();
+  let (plaintext, code_hash, code_tail) = generate_invite_code();
+  if conn
+    .execute(
+      "INSERT INTO invite_codes (id, code_hash, code_tail, note, created_by, created_at_ms, expires_at_ms, max_uses, used_count) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, 0)",
+      params![invite_id, code_hash, code_tail, note, authed.user_id, now, expires_at_ms],
+    )
+    .is_err()
+  {
+    return json_error(StatusCode::INTERNAL_SERVER_ERROR, "db_insert", "创建邀请码失败");
+  }
+  eprintln!(
+    "[audit] invite created id={invite_id} owner={} tail={code_tail} note_len={}",
+    authed.username,
+    note.chars().count()
+  );
+
+  Json(json!({
+    "id": invite_id,
+    "code": plaintext,
+    "codeTail": code_tail,
+    "note": note,
+    "status": "unused",
+    "createdAtMs": now,
+    "expiresAtMs": expires_at_ms,
+  }))
+  .into_response()
+}
+
+async fn list_invites_handler(
+  State(state): State<Arc<AppState>>,
+  headers: HeaderMap,
+) -> Response {
+  let authed = match authenticate_request(&state, &headers, None) {
+    Ok(a) => a,
+    Err(resp) => return resp,
+  };
+  let conn = match state.db.lock() {
+    Ok(c) => c,
+    Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "db_lock", "服务繁忙"),
+  };
+  if !is_owner_user(&conn, &authed.user_id) {
+    return json_error(StatusCode::FORBIDDEN, "not_owner", "仅主账号可查看邀请码");
+  }
+  let now = now_ms() as i64;
+  let Ok(mut stmt) = conn.prepare(
+    r#"
+    SELECT ic.id, ic.code_tail, ic.note, ic.created_at_ms, ic.expires_at_ms,
+           ic.max_uses, ic.used_count, ic.used_at_ms, ic.revoked_at_ms, u.username
+    FROM invite_codes ic
+    LEFT JOIN users u ON u.id = ic.used_by_user_id
+    WHERE ic.created_by = ?1
+    ORDER BY ic.created_at_ms DESC
+    LIMIT 200
+    "#,
+  ) else {
+    return json_error(StatusCode::INTERNAL_SERVER_ERROR, "db_query", "读取邀请码列表失败");
+  };
+  let rows = stmt.query_map(params![authed.user_id], |r| {
+    let id: String = r.get(0)?;
+    let code_tail: String = r.get(1)?;
+    let note: String = r.get(2)?;
+    let created_at_ms: i64 = r.get(3)?;
+    let expires_at_ms: Option<i64> = r.get(4)?;
+    let max_uses: i64 = r.get(5)?;
+    let used_count: i64 = r.get(6)?;
+    let used_at_ms: Option<i64> = r.get(7)?;
+    let revoked_at_ms: Option<i64> = r.get(8)?;
+    let used_by_username: Option<String> = r.get(9)?;
+    let status = compute_invite_status(used_count, max_uses, expires_at_ms, revoked_at_ms, now);
+    Ok(json!({
+      "id": id,
+      "codeTail": code_tail,
+      "note": note,
+      "status": status,
+      "createdAtMs": created_at_ms,
+      "expiresAtMs": expires_at_ms,
+      "usedByUsername": used_by_username,
+      "usedAtMs": used_at_ms,
+      "revokedAtMs": revoked_at_ms,
+    }))
+  });
+  let Ok(mapped) = rows else {
+    return json_error(StatusCode::INTERNAL_SERVER_ERROR, "db_query", "读取邀请码列表失败");
+  };
+  let invites: Vec<Value> = mapped.flatten().collect();
+  Json(json!({ "invites": invites })).into_response()
+}
+
+async fn revoke_invite_handler(
+  State(state): State<Arc<AppState>>,
+  headers: HeaderMap,
+  Path(invite_id): Path<String>,
+) -> Response {
+  let authed = match authenticate_request(&state, &headers, None) {
+    Ok(a) => a,
+    Err(resp) => return resp,
+  };
+  let clean_id = invite_id.trim();
+  if clean_id.is_empty()
+    || clean_id.len() > 64
+    || !clean_id
+      .bytes()
+      .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+  {
+    return json_error(StatusCode::BAD_REQUEST, "invalid_invite_id", "邀请码标识无效");
+  }
+  let conn = match state.db.lock() {
+    Ok(c) => c,
+    Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "db_lock", "服务繁忙"),
+  };
+  if !is_owner_user(&conn, &authed.user_id) {
+    return json_error(StatusCode::FORBIDDEN, "not_owner", "仅主账号可撤销邀请码");
+  }
+  let row: Option<(i64, Option<i64>)> = conn
+    .query_row(
+      "SELECT used_count, revoked_at_ms FROM invite_codes WHERE id = ?1 AND created_by = ?2",
+      params![clean_id, authed.user_id],
+      |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()
+    .unwrap_or(None);
+  let Some((used_count, revoked_at_ms)) = row else {
+    return json_error(StatusCode::NOT_FOUND, "invite_not_found", "未找到该邀请码");
+  };
+  if used_count > 0 {
+    return json_error(StatusCode::CONFLICT, "already_used", "该邀请码已被使用，无法撤销");
+  }
+  if revoked_at_ms.is_some() {
+    return Json(json!({ "ok": true, "id": clean_id, "status": "revoked" })).into_response();
+  }
+  let now = now_ms() as i64;
+  let updated = conn
+    .execute(
+      "UPDATE invite_codes SET revoked_at_ms = ?1 WHERE id = ?2 AND created_by = ?3 AND used_count = 0 AND revoked_at_ms IS NULL",
+      params![now, clean_id, authed.user_id],
+    )
+    .unwrap_or(0);
+  if updated == 0 {
+    return json_error(StatusCode::CONFLICT, "already_used", "该邀请码已被使用，无法撤销");
+  }
+  eprintln!("[audit] invite revoked id={clean_id} owner={}", authed.username);
+  Json(json!({ "ok": true, "id": clean_id, "status": "revoked" })).into_response()
 }
 
 #[derive(Deserialize)]
@@ -677,29 +1017,30 @@ async fn register_handler(
   Json(req): Json<RegisterReq>,
 ) -> Response {
   // 先快速校验注册开关，避免注册已关闭时被滥用触发 PBKDF2 或爆破邀请码。
+  let precheck_has_users: bool = {
+    let conn = match state.db.lock() {
+      Ok(c) => c,
+      Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "db_lock", "服务繁忙"),
+    };
+    conn
+      .query_row("SELECT EXISTS(SELECT 1 FROM users LIMIT 1)", [], |r| {
+        r.get::<_, i64>(0)
+      })
+      .map(|v| v != 0)
+      .unwrap_or(false)
+  };
   match state.config.allow_register {
     RegisterMode::False => {
       return json_error(StatusCode::FORBIDDEN, "register_disabled", "服务端已关闭注册");
     }
-    RegisterMode::FirstOnly => {
-      let existing_users: i64 = {
-        let conn = match state.db.lock() {
-          Ok(c) => c,
-          Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "db_lock", "服务繁忙"),
-        };
-        conn
-          .query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))
-          .unwrap_or(0)
-      };
-      if existing_users > 0 {
-        return json_error(
-          StatusCode::FORBIDDEN,
-          "register_locked",
-          "已存在管理员账号，服务端已自动关闭公开注册",
-        );
-      }
+    RegisterMode::FirstOnly if precheck_has_users => {
+      return json_error(
+        StatusCode::FORBIDDEN,
+        "register_locked",
+        "已存在管理员账号，服务端已自动关闭公开注册",
+      );
     }
-    RegisterMode::True => {}
+    RegisterMode::FirstOnly | RegisterMode::True | RegisterMode::InviteOnly => {}
   }
 
   if state.is_rate_limited("register:global") {
@@ -718,11 +1059,42 @@ async fn register_handler(
     Ok(p) => p.to_string(),
     Err(resp) => return resp,
   };
-  if let Some(expected_invite) = &state.config.invite_code {
-    let provided = req.invite_code.as_deref().unwrap_or("").trim();
-    let provided_digest = Sha256::digest(provided.as_bytes());
-    let expected_digest = Sha256::digest(expected_invite.as_bytes());
-    if !constant_time_eq(&provided_digest, &expected_digest) {
+
+  let raw_invite = req.invite_code.as_deref().unwrap_or("").trim().to_string();
+  let normalized_db_hash = if !raw_invite.is_empty() {
+    Some(sha256_hex(normalize_db_invite_code(&raw_invite).as_bytes()))
+  } else {
+    None
+  };
+
+  // PBKDF2 之前先快速核验邀请码，避免无效码消耗 CPU
+  {
+    let conn = match state.db.lock() {
+      Ok(c) => c,
+      Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "db_lock", "服务繁忙"),
+    };
+    let now_pre = now_ms() as i64;
+    let needs_invite_pre = requires_invite_code(&state.config, &conn, precheck_has_users);
+    let invite_valid_pre = if let Some(ref h) = normalized_db_hash {
+      let db_row: Option<(i64, i64, Option<i64>, Option<i64>)> = conn
+        .query_row(
+          "SELECT used_count, max_uses, expires_at_ms, revoked_at_ms FROM invite_codes WHERE code_hash = ?1",
+          params![h],
+          |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()
+        .unwrap_or(None);
+      if let Some((used_count, max_uses, expires_at_ms, revoked_at_ms)) = db_row {
+        revoked_at_ms.is_none()
+          && used_count < max_uses
+          && expires_at_ms.is_none_or(|exp| exp > now_pre)
+      } else {
+        matches_env_invite_code(&state.config, &raw_invite)
+      }
+    } else {
+      !needs_invite_pre
+    };
+    if !invite_valid_pre {
       state.record_rate_hit("register:global");
       eprintln!("[audit] register rejected (invalid invite code) for user={username}");
       return json_error(StatusCode::FORBIDDEN, "invalid_invite_code", "注册邀请码无效");
@@ -769,16 +1141,63 @@ async fn register_handler(
     return json_error(StatusCode::CONFLICT, "username_taken", "用户名已存在");
   }
 
-  let user_id = Uuid::new_v4().to_string();
   let ts = now_ms() as i64;
+  let needs_invite_tx = requires_invite_code(&state.config, &tx, user_count > 0);
+  let mut matched_db_invite: Option<(String, String)> = None;
+  if let Some(ref h) = normalized_db_hash {
+    let db_row: Option<(String, String, i64, i64, Option<i64>, Option<i64>)> = tx
+      .query_row(
+        "SELECT id, created_by, used_count, max_uses, expires_at_ms, revoked_at_ms FROM invite_codes WHERE code_hash = ?1",
+        params![h],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+      )
+      .optional()
+      .unwrap_or(None);
+    if let Some((inv_id, created_by, used_count, max_uses, expires_at_ms, revoked_at_ms)) = db_row {
+      if revoked_at_ms.is_some()
+        || used_count >= max_uses
+        || expires_at_ms.is_some_and(|exp| exp <= ts)
+      {
+        state.record_rate_hit("register:global");
+        eprintln!("[audit] register rejected (invite unavailable in tx) for user={username}");
+        return json_error(StatusCode::FORBIDDEN, "invalid_invite_code", "注册邀请码无效");
+      }
+      matched_db_invite = Some((inv_id, created_by));
+    } else if !matches_env_invite_code(&state.config, &raw_invite) {
+      state.record_rate_hit("register:global");
+      eprintln!("[audit] register rejected (invalid invite code) for user={username}");
+      return json_error(StatusCode::FORBIDDEN, "invalid_invite_code", "注册邀请码无效");
+    }
+  } else if needs_invite_tx {
+    state.record_rate_hit("register:global");
+    eprintln!("[audit] register rejected (missing invite code) for user={username}");
+    return json_error(StatusCode::FORBIDDEN, "invalid_invite_code", "注册邀请码无效");
+  }
+
+  let user_id = Uuid::new_v4().to_string();
+  let invited_by = matched_db_invite.as_ref().map(|(_, owner_id)| owner_id.as_str());
+  let invite_code_id = matched_db_invite.as_ref().map(|(inv_id, _)| inv_id.as_str());
   if tx
     .execute(
-      "INSERT INTO users (id, username, password_hash, created_at_ms) VALUES (?1, ?2, ?3, ?4)",
-      params![user_id, username, pwd_hash, ts],
+      "INSERT INTO users (id, username, password_hash, created_at_ms, invited_by, invite_code_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+      params![user_id, username, pwd_hash, ts, invited_by, invite_code_id],
     )
     .is_err()
   {
     return json_error(StatusCode::INTERNAL_SERVER_ERROR, "db_insert", "创建用户失败");
+  }
+  if let Some((ref inv_id, _)) = matched_db_invite {
+    let consumed = tx
+      .execute(
+        "UPDATE invite_codes SET used_count = used_count + 1, used_by_user_id = ?1, used_at_ms = ?2 WHERE id = ?3 AND used_count < max_uses AND revoked_at_ms IS NULL AND (expires_at_ms IS NULL OR expires_at_ms > ?2)",
+        params![user_id, ts, inv_id],
+      )
+      .unwrap_or(0);
+    if consumed != 1 {
+      state.record_rate_hit("register:global");
+      eprintln!("[audit] register rejected (concurrent invite consume) for user={username}");
+      return json_error(StatusCode::FORBIDDEN, "invalid_invite_code", "注册邀请码无效");
+    }
   }
   let empty_active = HashSet::new();
   let Ok((device_id, token)) = upsert_device_session(

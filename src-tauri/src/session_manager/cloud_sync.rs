@@ -5435,6 +5435,34 @@ impl SessionManager {
     Ok(self.account_list_devices(app).await?.devices)
   }
 
+  pub async fn account_list_invites(
+    &self,
+    app: &AppHandle,
+  ) -> Result<crate::self_hosted_sync::SelfHostedInvitesListResponse, String> {
+    let (url, token, _) = self.resolve_logged_account_credentials().await?;
+    crate::self_hosted_sync::list_invites(app, &url, &token).await
+  }
+
+  pub async fn account_create_invite(
+    &self,
+    app: &AppHandle,
+    note: Option<&str>,
+    expires_in_days: Option<u64>,
+  ) -> Result<crate::self_hosted_sync::SelfHostedCreateInviteResult, String> {
+    let (url, token, _) = self.resolve_logged_account_credentials().await?;
+    crate::self_hosted_sync::create_invite(app, &url, &token, note, expires_in_days).await
+  }
+
+  pub async fn account_revoke_invite(
+    &self,
+    app: &AppHandle,
+    invite_id: &str,
+  ) -> Result<crate::self_hosted_sync::SelfHostedInvitesListResponse, String> {
+    let (url, token, _) = self.resolve_logged_account_credentials().await?;
+    crate::self_hosted_sync::revoke_invite(app, &url, &token, invite_id).await?;
+    crate::self_hosted_sync::list_invites(app, &url, &token).await
+  }
+
   pub async fn account_logout(&self, app: &AppHandle) -> Result<ManagerSnapshot, String> {
     let (url, token) = {
       let locked = self.inner.lock().await;

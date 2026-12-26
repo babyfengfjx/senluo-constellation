@@ -77,6 +77,47 @@ pub struct SelfHostedDeviceInfo {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SelfHostedInviteItem {
+  pub id: String,
+  pub code_tail: String,
+  #[serde(default)]
+  pub note: String,
+  pub status: String,
+  pub created_at_ms: u64,
+  #[serde(default)]
+  pub expires_at_ms: Option<u64>,
+  #[serde(default)]
+  pub used_by_username: Option<String>,
+  #[serde(default)]
+  pub used_at_ms: Option<u64>,
+  #[serde(default)]
+  pub revoked_at_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SelfHostedInvitesListResponse {
+  pub is_owner: bool,
+  #[serde(default)]
+  pub invites: Vec<SelfHostedInviteItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SelfHostedCreateInviteResult {
+  pub id: String,
+  pub code: String,
+  pub code_tail: String,
+  #[serde(default)]
+  pub note: String,
+  pub status: String,
+  pub created_at_ms: u64,
+  #[serde(default)]
+  pub expires_at_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SelfHostedEventEnvelope {
   pub seq: u64,
   pub event_id: String,
@@ -654,6 +695,93 @@ pub async fn revoke_device(
   let (status, body) = cloud_http_request(app, "DELETE", &url, headers, None, false).await?;
   if !(200..300).contains(&status) {
     return Err(parse_error_message(&body, format!("下线设备失败（HTTP {status}）")));
+  }
+  Ok(())
+}
+
+pub async fn list_invites(
+  app: &AppHandle,
+  base_url: &str,
+  token: &str,
+) -> Result<SelfHostedInvitesListResponse, String> {
+  let clean_base = normalize_self_hosted_url(base_url)?;
+  let headers = bearer_headers(token, false)?;
+  let url = format!("{clean_base}/v1/invites");
+  let (status, body) = cloud_http_request(app, "GET", &url, headers, None, false).await?;
+  if status == 403 || status == 404 {
+    return Ok(SelfHostedInvitesListResponse {
+      is_owner: false,
+      invites: Vec::new(),
+    });
+  }
+  if !(200..300).contains(&status) {
+    return Err(parse_error_message(&body, format!("获取邀请码列表失败（HTTP {status}）")));
+  }
+  let val: Value =
+    serde_json::from_str(&body).map_err(|e| format!("解析邀请码列表失败: {e}"))?;
+  let invites: Vec<SelfHostedInviteItem> = val
+    .get("invites")
+    .cloned()
+    .map(serde_json::from_value)
+    .transpose()
+    .map_err(|e| format!("解析邀请码字段失败: {e}"))?
+    .unwrap_or_default();
+  Ok(SelfHostedInvitesListResponse {
+    is_owner: true,
+    invites,
+  })
+}
+
+pub async fn create_invite(
+  app: &AppHandle,
+  base_url: &str,
+  token: &str,
+  note: Option<&str>,
+  expires_in_days: Option<u64>,
+) -> Result<SelfHostedCreateInviteResult, String> {
+  let clean_base = normalize_self_hosted_url(base_url)?;
+  let headers = bearer_headers(token, true)?;
+  let url = format!("{clean_base}/v1/invites");
+  let mut payload = json!({});
+  if let Some(n) = note {
+    let trimmed = n.trim();
+    if !trimmed.is_empty() {
+      payload["note"] = Value::String(trimmed.chars().take(80).collect());
+    }
+  }
+  if let Some(days) = expires_in_days {
+    payload["expiresInDays"] = json!(days);
+  }
+  let (status, body) =
+    cloud_http_request(app, "POST", &url, headers, Some(payload.to_string()), false).await?;
+  if !(200..300).contains(&status) {
+    return Err(parse_error_message(&body, format!("生成邀请码失败（HTTP {status}）")));
+  }
+  serde_json::from_str::<SelfHostedCreateInviteResult>(&body)
+    .map_err(|e| format!("解析新邀请码响应失败: {e}"))
+}
+
+pub async fn revoke_invite(
+  app: &AppHandle,
+  base_url: &str,
+  token: &str,
+  invite_id: &str,
+) -> Result<(), String> {
+  let clean_base = normalize_self_hosted_url(base_url)?;
+  let clean_id = invite_id.trim();
+  if clean_id.is_empty()
+    || clean_id.len() > 64
+    || !clean_id
+      .bytes()
+      .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+  {
+    return Err("目标邀请码 ID 无效".to_string());
+  }
+  let headers = bearer_headers(token, false)?;
+  let url = format!("{clean_base}/v1/invites/{clean_id}");
+  let (status, body) = cloud_http_request(app, "DELETE", &url, headers, None, false).await?;
+  if !(200..300).contains(&status) {
+    return Err(parse_error_message(&body, format!("撤销邀请码失败（HTTP {status}）")));
   }
   Ok(())
 }

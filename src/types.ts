@@ -43,6 +43,33 @@ export interface SelfHostedDeviceInfo {
   current: boolean;
 }
 
+export interface SelfHostedInviteItem {
+  id: string;
+  codeTail: string;
+  note: string;
+  status: "unused" | "used" | "expired" | "revoked" | string;
+  createdAtMs: number;
+  expiresAtMs?: number | null;
+  usedByUsername?: string | null;
+  usedAtMs?: number | null;
+  revokedAtMs?: number | null;
+}
+
+export interface SelfHostedInvitesListResponse {
+  isOwner: boolean;
+  invites: SelfHostedInviteItem[];
+}
+
+export interface SelfHostedCreateInviteResult {
+  id: string;
+  code: string;
+  codeTail: string;
+  note: string;
+  status: string;
+  createdAtMs: number;
+  expiresAtMs?: number | null;
+}
+
 export interface BrowserBridgeConfig {
   enabled: boolean;
   port: number;

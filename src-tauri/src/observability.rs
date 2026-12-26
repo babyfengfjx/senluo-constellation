@@ -161,6 +161,21 @@ fn redact_prefixed_tokens(input: &str) -> String {
         }
       }
     }
+    if rest.as_bytes().len() >= 7 && rest.as_bytes()[..7].eq_ignore_ascii_case(b"senluo-") {
+      let boundary_ok =
+        i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || matches!(bytes[i - 1], b'_' | b'-'));
+      if boundary_ok {
+        let mut j = i + 7;
+        while j < bytes.len() && (bytes[j].is_ascii_hexdigit() || bytes[j] == b'-') {
+          j += 1;
+        }
+        if j - i >= 13 {
+          out.push_str("<REDACTED_INVITE>");
+          i = j;
+          continue;
+        }
+      }
+    }
     if rest.starts_with("sk-") || rest.starts_with("ghp_") {
       let boundary_ok =
         i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || matches!(bytes[i - 1], b'_' | b'-'));
@@ -201,6 +216,8 @@ fn redact_kv_secrets(input: &str) -> String {
     "sessionid",
     "private_key",
     "privatekey",
+    "invite_code",
+    "invitecode",
     "cookie",
     "token",
   ];

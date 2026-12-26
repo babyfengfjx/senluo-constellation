@@ -1269,7 +1269,11 @@ class AccountWebActivity : AppCompatActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             runCatching {
                 window.attributes = window.attributes.apply {
-                    layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                    } else {
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    }
                 }
             }
         }
@@ -1788,7 +1792,7 @@ class AccountWebActivity : AppCompatActivity() {
             )
             contentFrame.setPadding(
                 maxOf(sysBars.left, cutout.left),
-                topSafe,
+                0,
                 maxOf(sysBars.right, cutout.right),
                 bottomInset,
             )

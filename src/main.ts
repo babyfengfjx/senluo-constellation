@@ -142,7 +142,10 @@ import type {
   ProxyTestResult,
   QuotaDetail,
   ScanQrResult,
+  SelfHostedCreateInviteResult,
   SelfHostedDeviceInfo,
+  SelfHostedInviteItem,
+  SelfHostedInvitesListResponse,
   SiteAdaptersSnapshot,
   SpecialThanksInfo,
   SponsorItem,
@@ -1041,9 +1044,23 @@ type ModalMode =
       revokingDeviceId: string | null;
       devices: SelfHostedDeviceInfo[] | null;
       maxDevices: number;
+      invitesLoaded: boolean;
+      invitesIsOwner: boolean;
+      invitesBusy: boolean;
+      invites: SelfHostedInviteItem[];
+      inviteNoteDraft: string;
+      inviteExpiresDays: number;
+      inviteCreating: boolean;
+      inviteRevokingId: string | null;
+      inviteConfirmRevokeId: string | null;
+      newlyCreatedInvite: SelfHostedCreateInviteResult | null;
+      inviteCopied: boolean;
+      invitesError?: string;
       error?: string;
       hint?: string;
     };
+
+let cachedAccountIsOwner = false;
 
 const groupApprovalInputDrafts: Record<string, string> = {};
 const mediaObjectUrlCache = new Map<string, string>();
@@ -6960,7 +6977,7 @@ function bindInlineProxySponsorRoots(): void {
 }
 
 function renderAppLogoSvg(className: string): string {
-  return `<svg class="${className}" viewBox="0 0 512 512" aria-label="${tHtml("森罗星群")}" role="img"><rect x="20" y="20" width="472" height="472" rx="112" fill="#1556E8"/><rect x="127" y="130" width="302" height="210" rx="36" fill="#65DED0"/><rect x="83" y="172" width="302" height="210" rx="36" fill="#F7FAFF"/><circle cx="234" cy="247" r="33" fill="#1556E8"/><path d="M 167 333 C 167 308 190 290 220 290 H 248 C 278 290 301 308 301 333 Q 301 342 292 342 H 176 Q 167 342 167 333 Z" fill="#1556E8"/></svg>`;
+  return `<img class="${className}" src="/logos/app-logo.png" alt="${tHtml("森罗星群")}" draggable="false" />`;
 }
 
 function normalizeCloudProviderUi(provider?: CloudSyncProvider | null): "self_hosted" | "webdav" {
@@ -10889,7 +10906,13 @@ function isModalCloseBlocked(m: ModalMode): boolean {
   }
   if (m.kind === "account") {
     return Boolean(
-      m.busy || m.proBusy || m.resetSending || m.changePwBusy || m.revokingDeviceId
+      m.busy ||
+        m.proBusy ||
+        m.resetSending ||
+        m.changePwBusy ||
+        m.revokingDeviceId ||
+        m.inviteCreating ||
+        m.inviteRevokingId
     );
   }
   if (m.kind === "sync") {
@@ -16454,6 +16477,111 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
             <div class="account-section-sub">${escapeHtml(syncInd ? syncInd.subtitle : t("已绑定账号令牌，可前往同步设置填写加密口令开启多端同步"))}</div>
           </div>
 
+          ${
+            aModal.invitesIsOwner
+              ? `
+          <div id="account-invites-section" class="account-panel-section account-invites-section">
+            <div class="account-section-head">
+              <span class="account-section-title">${tHtml("邀请朋友（一人一码）")}</span>
+              <span class="account-section-meta">${tHtml("仅主账号可见 · {0} 条", aModal.invites.length)}</span>
+            </div>
+            <div class="account-invite-form">
+              <input id="account-invite-note-input" class="modal-input" maxlength="80" autocomplete="off" placeholder="${tHtml("给谁的？如：张三（选填）")}" value="${escapeHtml(aModal.inviteNoteDraft)}" ${anyBusy || aModal.inviteCreating ? "disabled" : ""} />
+              <div class="account-invite-controls">
+                <select id="account-invite-expires-select" class="modal-input account-invite-select" ${anyBusy || aModal.inviteCreating ? "disabled" : ""}>
+                  <option value="1" ${aModal.inviteExpiresDays === 1 ? "selected" : ""}>${tHtml("1 天有效")}</option>
+                  <option value="7" ${aModal.inviteExpiresDays === 7 ? "selected" : ""}>${tHtml("7 天有效")}</option>
+                  <option value="30" ${aModal.inviteExpiresDays === 30 ? "selected" : ""}>${tHtml("30 天有效")}</option>
+                  <option value="0" ${aModal.inviteExpiresDays === 0 ? "selected" : ""}>${tHtml("永不过期")}</option>
+                </select>
+                <button id="account-invite-create-btn" class="btn primary" type="button" ${anyBusy || aModal.inviteCreating ? "disabled" : ""}>${aModal.inviteCreating ? tHtml("生成中...") : tHtml("生成邀请码")}</button>
+              </div>
+            </div>
+            ${
+              aModal.newlyCreatedInvite
+                ? `
+              <div class="account-invite-created-box">
+                <div class="account-invite-created-head">
+                  <span class="account-invite-created-tip">${tHtml("仅显示一次，请立即复制发给朋友")}</span>
+                  <button id="account-invite-dismiss-new-btn" class="account-invite-dismiss-btn" type="button" aria-label="${tHtml("关闭")}">✕</button>
+                </div>
+                <div class="account-invite-code-row">
+                  <code class="account-invite-code-value">${escapeHtml(aModal.newlyCreatedInvite.code)}</code>
+                  <button id="account-invite-copy-new-btn" class="btn primary mini-test-btn" type="button">${aModal.inviteCopied ? tHtml("已复制 ✓") : tHtml("复制")}</button>
+                </div>
+              </div>
+            `
+                : ""
+            }
+            ${aModal.invitesError ? `<div class="update-error-box" role="alert">${escapeHtml(tBackend(aModal.invitesError))}</div>` : ""}
+            <div class="account-invite-list">
+              ${
+                aModal.invitesBusy && aModal.invites.length === 0
+                  ? `<div class="modal-hint">${tHtml("正在加载邀请码…")}</div>`
+                  : aModal.invites.length === 0
+                    ? `<div class="modal-hint">${tHtml("尚未生成过邀请码，填写备注后点击「生成邀请码」即可发给朋友。")}</div>`
+                    : aModal.invites
+                        .map((inv) => {
+                          const st = inv.status;
+                          const badgeCls =
+                            st === "unused"
+                              ? "is-unused"
+                              : st === "used"
+                                ? "is-used"
+                                : st === "expired"
+                                  ? "is-expired"
+                                  : "is-revoked";
+                          const badgeLabel =
+                            st === "unused"
+                              ? t("未使用")
+                              : st === "used"
+                                ? t("已使用")
+                                : st === "expired"
+                                  ? t("已过期")
+                                  : t("已撤销");
+                          const metaText =
+                            st === "used"
+                              ? t(
+                                  "注册账号：{0} · {1}",
+                                  inv.usedByUsername || "-",
+                                  inv.usedAtMs ? formatLastSeenTime(inv.usedAtMs) : "-"
+                                )
+                              : inv.expiresAtMs
+                                ? t("有效期至：{0}", new Date(inv.expiresAtMs).toLocaleDateString())
+                                : t("永不过期");
+                          const revoking = aModal.inviteRevokingId === inv.id;
+                          const confirming = aModal.inviteConfirmRevokeId === inv.id;
+                          return `
+                            <div class="account-invite-row">
+                              <div class="account-invite-info">
+                                <div class="account-invite-title-row">
+                                  <code class="account-invite-tail">…${escapeHtml(inv.codeTail)}</code>
+                                  <span class="account-invite-note">${escapeHtml(inv.note || t("未填备注"))}</span>
+                                  <span class="account-invite-status ${badgeCls}">${escapeHtml(badgeLabel)}</span>
+                                </div>
+                                <div class="account-invite-meta">${escapeHtml(metaText)}</div>
+                              </div>
+                              ${
+                                st === "unused"
+                                  ? confirming
+                                    ? `<div class="account-invite-confirm-actions">
+                                        <button class="mini-btn danger" data-account-revoke-invite="${escapeHtml(inv.id)}" data-confirm-revoke="1" type="button" ${anyBusy || revoking ? "disabled" : ""}>${revoking ? tHtml("撤销中") : tHtml("确认撤销")}</button>
+                                        <button class="mini-btn" data-account-revoke-invite-cancel type="button" ${anyBusy || revoking ? "disabled" : ""}>${tHtml("取消")}</button>
+                                      </div>`
+                                    : `<button class="mini-btn danger" data-account-revoke-invite="${escapeHtml(inv.id)}" type="button" ${anyBusy || revoking ? "disabled" : ""}>${tHtml("撤销")}</button>`
+                                  : ""
+                              }
+                            </div>
+                          `;
+                        })
+                        .join("")
+              }
+            </div>
+          </div>
+          `
+              : ""
+          }
+
           <div class="account-panel-section">
             <div class="account-section-head">
               <span class="account-section-title">${tHtml("账号安全 / 修改登录密码")}</span>
@@ -17865,6 +17993,20 @@ function renderMobileMeTab(state: ManagerSnapshot): string {
             })()}
             <span class="me-cell-arrow">›</span>
           </button>
+          ${
+            state.cloudAccount?.loggedIn && cachedAccountIsOwner
+              ? `
+          <button id="mobile-open-invites-btn" class="me-cell" type="button">
+            <span class="me-cell-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="8.5" cy="7" r="4"/><line x1="20" y1="8" x2="20" y2="14"/><line x1="23" y1="11" x2="17" y2="11"/></svg></span>
+            <span class="me-cell-main">
+              <span class="me-cell-label">${tHtml("邀请朋友")}</span>
+              <span class="me-cell-sub">${tHtml("主账号专属 · 生成一人一码注册邀请码")}</span>
+            </span>
+            <span class="me-cell-arrow">›</span>
+          </button>
+          `
+              : ""
+          }
           <button id="open-brain-mobile-btn" class="me-cell" type="button">
             <span class="me-cell-icon">${ICON_BRAIN}</span>
             <span class="me-cell-main">
@@ -22287,7 +22429,7 @@ function bindGroupMessageRegionEvents(
 }
 
 function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
-  const openAccountModal = async () => {
+  const openAccountModal = async (opts?: { focusInvites?: boolean }) => {
     if (modal.kind !== "none") return;
     const acct = snapshot?.cloudAccount;
     const loggedIn = Boolean(acct?.loggedIn);
@@ -22324,12 +22466,47 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       revokingDeviceId: null,
       devices: null,
       maxDevices: acct?.maxDevices || 0,
+      invitesLoaded: false,
+      invitesIsOwner: cachedAccountIsOwner,
+      invitesBusy: loggedIn,
+      invites: [],
+      inviteNoteDraft: "",
+      inviteExpiresDays: 7,
+      inviteCreating: false,
+      inviteRevokingId: null,
+      inviteConfirmRevokeId: null,
+      newlyCreatedInvite: null,
+      inviteCopied: false,
     };
     await setModal(nextModal);
     if (loggedIn) {
       const opSeq = accountAuthOpSeq;
       await syncProLicenseStatus(true);
       if (opSeq !== accountAuthOpSeq) return;
+      const invPromise = invoke<SelfHostedInvitesListResponse>("account_list_invites")
+        .then((invRes) => {
+          cachedAccountIsOwner = Boolean(invRes.isOwner);
+          if (opSeq === accountAuthOpSeq && (modal as ModalMode) === nextModal) {
+            nextModal.invitesLoaded = true;
+            nextModal.invitesIsOwner = Boolean(invRes.isOwner);
+            nextModal.invites = invRes.invites ?? [];
+            nextModal.invitesBusy = false;
+            nextModal.invitesError = undefined;
+            render();
+            if (opts?.focusInvites && invRes.isOwner) {
+              requestAnimationFrame(() => {
+                document.querySelector("#account-invites-section")?.scrollIntoView({ block: "start" });
+              });
+            }
+          }
+        })
+        .catch(() => {
+          if (opSeq === accountAuthOpSeq && (modal as ModalMode) === nextModal) {
+            nextModal.invitesLoaded = true;
+            nextModal.invitesBusy = false;
+            render();
+          }
+        });
       try {
         const res = await invoke<CloudAccountDevicesResponse>("account_list_devices");
         const freshSnap = await invoke<ManagerSnapshot>("get_manager_state");
@@ -22349,7 +22526,9 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
           render();
         }
       }
+      await invPromise;
     } else {
+      cachedAccountIsOwner = false;
       const opSeq = accountAuthOpSeq;
       const prevProSig = JSON.stringify(proLicenseStatus ?? null);
       void syncProLicenseStatus(false).then((nextPro) => {
@@ -26428,6 +26607,9 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   document.querySelector("#open-account-btn")?.addEventListener("click", () => {
     void openAccountModal();
   });
+  document.querySelector("#mobile-open-invites-btn")?.addEventListener("click", () => {
+    void openAccountModal({ focusInvites: true });
+  });
 
   document.querySelector("#sync-btn")?.addEventListener("click", () => {
     void openSyncModal();
@@ -26437,7 +26619,26 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     const refreshAccountDevicesInModal = async (cur: Extract<ModalMode, { kind: "account" }>) => {
       const opSeq = accountAuthOpSeq;
       cur.devicesBusy = true;
+      cur.invitesBusy = true;
       render();
+      void invoke<SelfHostedInvitesListResponse>("account_list_invites")
+        .then((invRes) => {
+          cachedAccountIsOwner = Boolean(invRes.isOwner);
+          if (opSeq === accountAuthOpSeq && modal === cur) {
+            cur.invitesLoaded = true;
+            cur.invitesIsOwner = Boolean(invRes.isOwner);
+            cur.invites = invRes.invites ?? [];
+            cur.invitesBusy = false;
+            cur.invitesError = undefined;
+            render();
+          }
+        })
+        .catch(() => {
+          if (opSeq === accountAuthOpSeq && modal === cur) {
+            cur.invitesBusy = false;
+            render();
+          }
+        });
       try {
         const res = await invoke<CloudAccountDevicesResponse>("account_list_devices");
         const freshSnap = await invoke<ManagerSnapshot>("get_manager_state");
@@ -27015,10 +27216,128 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       });
     });
 
+    document.querySelector<HTMLInputElement>("#account-invite-note-input")?.addEventListener("input", (ev) => {
+      if (modal.kind === "account") {
+        modal.inviteNoteDraft = (ev.currentTarget as HTMLInputElement).value;
+        modal.invitesError = undefined;
+      }
+    });
+
+    document.querySelector<HTMLSelectElement>("#account-invite-expires-select")?.addEventListener("change", (ev) => {
+      if (modal.kind === "account") {
+        const raw = Number((ev.currentTarget as HTMLSelectElement).value);
+        modal.inviteExpiresDays = Number.isFinite(raw) ? raw : 7;
+      }
+    });
+
+    document.querySelector("#account-invite-create-btn")?.addEventListener("click", async () => {
+      const cur = modal;
+      if (cur.kind !== "account" || cur.inviteCreating) return;
+      const domNote = document.querySelector<HTMLInputElement>("#account-invite-note-input");
+      if (domNote) cur.inviteNoteDraft = domNote.value;
+      const note = cur.inviteNoteDraft.trim();
+      cur.inviteCreating = true;
+      cur.invitesError = undefined;
+      cur.inviteConfirmRevokeId = null;
+      cur.inviteCopied = false;
+      render();
+      try {
+        const created = await invoke<SelfHostedCreateInviteResult>("account_create_invite", {
+          note: note || null,
+          expiresInDays: cur.inviteExpiresDays,
+        });
+        const listRes = await invoke<SelfHostedInvitesListResponse>("account_list_invites");
+        if (modal === cur) {
+          cur.newlyCreatedInvite = created;
+          cur.inviteNoteDraft = "";
+          cur.invites = listRes.invites ?? [];
+          cur.invitesIsOwner = Boolean(listRes.isOwner);
+          cur.invitesLoaded = true;
+        }
+      } catch (err) {
+        if (modal === cur) {
+          cur.invitesError = String(err);
+        }
+      } finally {
+        if (modal === cur) {
+          cur.inviteCreating = false;
+          render();
+        }
+      }
+    });
+
+    document.querySelector("#account-invite-copy-new-btn")?.addEventListener("click", async () => {
+      const cur = modal;
+      if (cur.kind !== "account" || !cur.newlyCreatedInvite?.code) return;
+      try {
+        await navigator.clipboard.writeText(cur.newlyCreatedInvite.code);
+        cur.inviteCopied = true;
+        render();
+      } catch {
+        cur.invitesError = t("复制失败，请手动长按上方邀请码复制");
+        render();
+      }
+    });
+
+    document.querySelector("#account-invite-dismiss-new-btn")?.addEventListener("click", () => {
+      if (modal.kind !== "account") return;
+      modal.newlyCreatedInvite = null;
+      modal.inviteCopied = false;
+      render();
+    });
+
+    document.querySelectorAll<HTMLButtonElement>("[data-account-revoke-invite-cancel]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (modal.kind !== "account") return;
+        modal.inviteConfirmRevokeId = null;
+        render();
+      });
+    });
+
+    document.querySelectorAll<HTMLButtonElement>("[data-account-revoke-invite]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const cur = modal;
+        const invId = btn.dataset.accountRevokeInvite || "";
+        if (cur.kind !== "account" || !invId || cur.inviteRevokingId) return;
+        if (btn.dataset.confirmRevoke !== "1") {
+          cur.inviteConfirmRevokeId = invId;
+          cur.invitesError = undefined;
+          render();
+          return;
+        }
+        cur.inviteRevokingId = invId;
+        cur.inviteConfirmRevokeId = null;
+        cur.invitesError = undefined;
+        render();
+        try {
+          const listRes = await invoke<SelfHostedInvitesListResponse>("account_revoke_invite", {
+            inviteId: invId,
+          });
+          if (modal === cur) {
+            cur.invites = listRes.invites ?? [];
+            cur.invitesIsOwner = Boolean(listRes.isOwner);
+            if (cur.newlyCreatedInvite?.id === invId) {
+              cur.newlyCreatedInvite = null;
+            }
+          }
+        } catch (err) {
+          if (modal === cur) {
+            cur.invitesError = String(err);
+          }
+        } finally {
+          if (modal === cur) {
+            cur.inviteRevokingId = null;
+            render();
+          }
+        }
+      });
+    });
+
     document.querySelector("#account-logout-btn")?.addEventListener("click", async () => {
       const cur = modal;
       if (cur.kind !== "account" || cur.busy) return;
       accountAuthOpSeq += 1;
+      cachedAccountIsOwner = false;
       cur.busy = true;
       cur.devicesBusy = false;
       cur.error = undefined;
@@ -36302,7 +36621,7 @@ async function bootstrap(): Promise<void> {
           return;
         }
         try {
-          activeEl.scrollIntoView({ block: "center", behavior: "nearest" as ScrollBehavior });
+          activeEl.scrollIntoView({ block: "center", behavior: "auto" });
         } catch {
           activeEl.scrollIntoView();
         }
@@ -36479,6 +36798,17 @@ async function bootstrap(): Promise<void> {
   void refreshProxyHealth(snapshot.selectedProviderId);
   setTimeout(() => {
     void runCheckForUpdates(true);
+    if (snapshot?.cloudAccount?.loggedIn) {
+      void invoke<SelfHostedInvitesListResponse>("account_list_invites")
+        .then((invRes) => {
+          const nextOwner = Boolean(invRes.isOwner);
+          if (cachedAccountIsOwner !== nextOwner) {
+            cachedAccountIsOwner = nextOwner;
+            rerenderPreservingScroll();
+          }
+        })
+        .catch(() => {});
+    }
   }, 3000);
   let lastWelfareFocusRefreshAt = 0;
   setTimeout(() => {

@@ -2986,6 +2986,47 @@ async fn account_list_devices(
 }
 
 #[tauri::command]
+async fn account_list_invites(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+) -> Result<self_hosted_sync::SelfHostedInvitesListResponse, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以查看邀请码".to_string());
+  }
+  mgr.account_list_invites(&app).await
+}
+
+#[tauri::command]
+async fn account_create_invite(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  note: Option<String>,
+  expires_in_days: Option<u64>,
+) -> Result<self_hosted_sync::SelfHostedCreateInviteResult, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以生成邀请码".to_string());
+  }
+  mgr
+    .account_create_invite(&app, note.as_deref(), expires_in_days)
+    .await
+}
+
+#[tauri::command]
+async fn account_revoke_invite(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  invite_id: String,
+) -> Result<self_hosted_sync::SelfHostedInvitesListResponse, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以撤销邀请码".to_string());
+  }
+  mgr.account_revoke_invite(&app, &invite_id).await
+}
+
+#[tauri::command]
 async fn account_revoke_device(
   app: AppHandle,
   mgr: State<'_, Arc<SessionManager>>,
@@ -4796,6 +4837,9 @@ pub fn run() {
       account_refresh_profile,
       account_list_devices,
       account_revoke_device,
+      account_list_invites,
+      account_create_invite,
+      account_revoke_invite,
       account_logout,
       get_browser_bridge_status,
       update_browser_bridge_config,
