@@ -17,12 +17,16 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.Message
+import android.os.SystemClock
 import android.text.TextUtils
 import android.util.Base64
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.webkit.DownloadListener
 import android.webkit.JavascriptInterface
 import android.webkit.MimeTypeMap
@@ -56,6 +60,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.webkit.ProxyConfig
 import androidx.webkit.ProxyController
@@ -92,6 +97,14 @@ class AccountWebActivity : AppCompatActivity() {
     private lateinit var downloadOpenBtn: Button
     private lateinit var downloadDirBtn: Button
     private lateinit var fullscreenContainer: FrameLayout
+    private lateinit var pullRefreshPill: TextView
+    private var pullArmed: Boolean = false
+    private var pullReady: Boolean = false
+    private var pullStartX: Float = 0f
+    private var pullStartY: Float = 0f
+    private var pullStartTimeMs: Long = 0L
+    private var currentTitleText: String = ""
+    private var pullHideRunnable: Runnable? = null
     private var customView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
 
@@ -1253,12 +1266,15 @@ class AccountWebActivity : AppCompatActivity() {
         runCatching { enableEdgeToEdge() }
         super.onCreate(savedInstanceState)
         AccountSessionCoordinator.attachActivity(this)
-        buildNativeHierarchy()
-        val dark = initialDark
-        WindowCompat.getInsetsController(window, window.decorView).apply {
-            isAppearanceLightStatusBars = !dark
-            isAppearanceLightNavigationBars = !dark
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            runCatching {
+                window.attributes = window.attributes.apply {
+                    layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
+            }
         }
+        buildNativeHierarchy()
+        applyImmersiveSystemBars(initialDark)
 
         onBackPressedDispatcher.addCallback(
             this,
@@ -1299,6 +1315,7 @@ class AccountWebActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        applyImmersiveSystemBars(isDarkUi())
         val spec = currentSpec
         if (spec != null && !spec.proxyUrl.isNullOrBlank() && proxyOwner?.get() !== this) {
             applyAndroidProxyIfNeeded(spec) {}
@@ -1316,8 +1333,126 @@ class AccountWebActivity : AppCompatActivity() {
         super.onPause()
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            applyImmersiveSystemBars(isDarkUi())
+        }
+    }
+
+    private fun applyImmersiveSystemBars(dark: Boolean) {
+        runCatching {
+            WindowCompat.getInsetsController(window, window.decorView).apply {
+                isAppearanceLightStatusBars = !dark
+                isAppearanceLightNavigationBars = !dark
+                systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                hide(WindowInsetsCompat.Type.statusBars())
+            }
+        }
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (::pullRefreshPill.isInitialized && popupWebView == null && customView == null && mainInputEnabled && mainWebView != null) {
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    pullStartX = ev.x
+                    pullStartY = ev.y
+                    pullStartTimeMs = SystemClock.elapsedRealtime()
+                    pullReady = false
+                    pullArmed = ev.y <= dp(148) && (mainWebView?.scrollY ?: 0) <= 0
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (pullArmed) {
+                        val dy = ev.y - pullStartY
+                        val dx = kotlin.math.abs(ev.x - pullStartX)
+                        if (dy < -dp(12) || (dx > dp(42) && dx > dy)) {
+                            pullArmed = false
+                            pullReady = false
+                            hidePullRefreshPillImmediate()
+                        } else if (dy > dp(36)) {
+                            val elapsed = SystemClock.elapsedRealtime() - pullStartTimeMs
+                            val nowReady = dy >= dp(125) && elapsed >= 420L
+                            if (nowReady && !pullReady) {
+                                runCatching { pullRefreshPill.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK) }
+                            }
+                            pullReady = nowReady
+                            showPullRefreshPill(dy, nowReady)
+                        }
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    val trigger = ev.actionMasked == MotionEvent.ACTION_UP && pullArmed && pullReady
+                    pullArmed = false
+                    pullReady = false
+                    if (trigger) {
+                        triggerImmersiveRefresh()
+                    } else {
+                        hidePullRefreshPillImmediate()
+                    }
+                }
+            }
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
+    private fun showPullRefreshPill(dy: Float, ready: Boolean) {
+        pullHideRunnable?.let { uiHandler.removeCallbacks(it) }
+        pullHideRunnable = null
+        val titleHint = currentTitleText.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
+        pullRefreshPill.text = if (ready) {
+            AccountSessionLanguage.text("↻ 松手刷新页面", "↻ Release to refresh")
+        } else {
+            AccountSessionLanguage.text("↓ 继续长按强下滑刷新$titleHint", "↓ Hold & pull down to refresh$titleHint")
+        }
+        val dark = isDarkUi()
+        pullRefreshPill.background = GradientDrawable().apply {
+            setColor(
+                if (ready) {
+                    Color.parseColor(if (dark) "#E62563EB" else "#E62563EB")
+                } else {
+                    Color.parseColor(if (dark) "#DC1E293B" else "#ECF1F5F9")
+                }
+            )
+            cornerRadius = dp(999).toFloat()
+            setStroke(dp(1), Color.parseColor(if (ready) "#60A5FA" else if (dark) "#475569" else "#CBD5E1"))
+        }
+        pullRefreshPill.setTextColor(
+            if (ready) Color.WHITE else Color.parseColor(if (dark) "#E2E8F0" else "#1E293B")
+        )
+        val dampedOffset = (dy * 0.32f).coerceIn(0f, dp(56).toFloat())
+        pullRefreshPill.translationY = dampedOffset
+        pullRefreshPill.visibility = View.VISIBLE
+    }
+
+    private fun hidePullRefreshPillImmediate() {
+        pullHideRunnable?.let { uiHandler.removeCallbacks(it) }
+        pullHideRunnable = null
+        if (::pullRefreshPill.isInitialized) {
+            pullRefreshPill.visibility = View.GONE
+            pullRefreshPill.translationY = 0f
+        }
+    }
+
+    private fun triggerImmersiveRefresh() {
+        val target = mainWebView
+        if (target != null) {
+            if (target.url.isNullOrBlank()) {
+                currentSpec?.let { target.loadUrl(it.entryUrl) }
+            } else {
+                target.reload()
+            }
+        }
+        pullRefreshPill.text = AccountSessionLanguage.text("正在刷新…", "Refreshing…")
+        pullRefreshPill.visibility = View.VISIBLE
+        pullHideRunnable?.let { uiHandler.removeCallbacks(it) }
+        val r = Runnable { hidePullRefreshPillImmediate() }
+        pullHideRunnable = r
+        uiHandler.postDelayed(r, 750L)
+    }
+
     override fun onDestroy() {
         val spec = currentSpec
+        hidePullRefreshPillImmediate()
         cancelDownloadBannerTimer()
         cancelPendingWebPermissionRequest()
         releaseSessionViews()
@@ -1379,6 +1514,7 @@ class AccountWebActivity : AppCompatActivity() {
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
             setBackgroundColor(topBarBg)
             setPadding(dp(10), dp(6), dp(12), dp(6))
             minimumHeight = dp(52)
@@ -1609,34 +1745,69 @@ class AccountWebActivity : AppCompatActivity() {
             )
         }
 
+        pullRefreshPill = TextView(this).apply {
+            visibility = View.GONE
+            textSize = 12f
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(dp(14), dp(7), dp(14), dp(7))
+            elevation = dp(8).toFloat()
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.CENTER_HORIZONTAL,
+            ).apply {
+                topMargin = dp(18)
+            }
+        }
+
         root.addView(column)
         root.addView(popupOverlayRoot)
         root.addView(downloadBannerRoot)
+        root.addView(pullRefreshPill)
         root.addView(fullscreenContainer)
         ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
-            val sysBars = insets.getInsets(
-                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
-            )
+            val sysBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            val cutout = insets.getInsets(WindowInsetsCompat.Type.displayCutout())
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            val topSafe = cutout.top
             val bottomInset = maxOf(sysBars.bottom, ime.bottom)
-            topBar.minimumHeight = dp(52) + sysBars.top
+            topBar.minimumHeight = dp(52) + maxOf(sysBars.top, cutout.top)
             topBar.setPadding(
-                dp(10) + sysBars.left,
-                dp(6) + sysBars.top,
-                dp(12) + sysBars.right,
+                dp(10) + maxOf(sysBars.left, cutout.left),
+                dp(6) + maxOf(sysBars.top, cutout.top),
+                dp(12) + maxOf(sysBars.right, cutout.right),
                 dp(6),
             )
-            popupHeader.minimumHeight = dp(48) + sysBars.top
+            popupHeader.minimumHeight = dp(48) + maxOf(sysBars.top, cutout.top)
             popupHeader.setPadding(
-                dp(12) + sysBars.left,
-                dp(6) + sysBars.top,
-                dp(10) + sysBars.right,
+                dp(12) + maxOf(sysBars.left, cutout.left),
+                dp(6) + maxOf(sysBars.top, cutout.top),
+                dp(10) + maxOf(sysBars.right, cutout.right),
                 dp(6),
             )
-            contentFrame.setPadding(sysBars.left, 0, sysBars.right, bottomInset)
-            popupWebContainer.setPadding(sysBars.left, 0, sysBars.right, bottomInset)
+            contentFrame.setPadding(
+                maxOf(sysBars.left, cutout.left),
+                topSafe,
+                maxOf(sysBars.right, cutout.right),
+                bottomInset,
+            )
+            popupWebContainer.setPadding(
+                maxOf(sysBars.left, cutout.left),
+                0,
+                maxOf(sysBars.right, cutout.right),
+                bottomInset,
+            )
+            val pillLp = pullRefreshPill.layoutParams as FrameLayout.LayoutParams
+            pillLp.topMargin = topSafe + dp(10)
+            pullRefreshPill.layoutParams = pillLp
             val lp = downloadBannerRoot.layoutParams as FrameLayout.LayoutParams
-            lp.setMargins(sysBars.left + dp(10), 0, sysBars.right + dp(10), bottomInset + dp(10))
+            lp.setMargins(
+                maxOf(sysBars.left, cutout.left) + dp(10),
+                0,
+                maxOf(sysBars.right, cutout.right) + dp(10),
+                bottomInset + dp(10),
+            )
             downloadBannerRoot.layoutParams = lp
             WindowInsetsCompat.CONSUMED
         }
@@ -2186,7 +2357,9 @@ class AccountWebActivity : AppCompatActivity() {
             return
         }
         val wv = mainWebView ?: return
-        headerTitleView.text = AccountSessionLanguage.localizeTitle(title)
+        val localized = AccountSessionLanguage.localizeTitle(title)
+        currentTitleText = localized
+        headerTitleView.text = localized
         loadingView.visibility = View.GONE
         wv.visibility = View.VISIBLE
         wv.isFocusable = true
