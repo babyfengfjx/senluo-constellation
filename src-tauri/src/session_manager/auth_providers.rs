@@ -1087,6 +1087,90 @@ impl SessionManager {
     guard
   }
 
+  pub(super) fn dedup_direct_chat_messages(messages: &mut Vec<GroupChatMessage>) -> bool {
+    if messages.len() < 2 {
+      return false;
+    }
+    let orig_len = messages.len();
+    let mut out: Vec<GroupChatMessage> = Vec::with_capacity(messages.len());
+    for msg in std::mem::take(messages) {
+      let msg_text = msg.content.trim();
+      let msg_rid = msg
+        .remote_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+      // 1) 同 remote_id 直接合并
+      if let Some(rid) = msg_rid {
+        if let Some(existing) = out.iter_mut().find(|prev| {
+          prev.role == msg.role
+            && prev
+              .remote_id
+              .as_deref()
+              .map(str::trim)
+              .is_some_and(|pr| pr == rid)
+        }) {
+          Self::merge_duplicate_direct_message(existing, msg);
+          continue;
+        }
+      }
+
+      // 2) 相邻同角色重复回复（无其它角色穿插）：例如本地发送的 UUID 气泡与 Cue/云同步回拉的 cue-* 气泡
+      if let Some(prev) = out.last_mut() {
+        let prev_text = prev.content.trim();
+        let same_content = !msg_text.is_empty() && prev_text == msg_text;
+        let close_in_time = prev.created_at_ms == 0
+          || msg.created_at_ms == 0
+          || prev.created_at_ms.abs_diff(msg.created_at_ms) <= 600_000;
+        let is_dup_assistant = prev.role == "assistant"
+          && msg.role == "assistant"
+          && same_content
+          && prev.status == GroupReplyStatus::Done
+          && msg.status == GroupReplyStatus::Done;
+        let is_dup_user_sync = prev.role == "user"
+          && msg.role == "user"
+          && same_content
+          && close_in_time
+          && (prev.id.starts_with("cue-") != msg.id.starts_with("cue-")
+            || prev.remote_id.is_none()
+            || msg.remote_id.is_none());
+        if is_dup_assistant || is_dup_user_sync {
+          Self::merge_duplicate_direct_message(prev, msg);
+          continue;
+        }
+      }
+
+      out.push(msg);
+    }
+    let changed = out.len() != orig_len;
+    *messages = out;
+    changed
+  }
+
+  fn merge_duplicate_direct_message(target: &mut GroupChatMessage, incoming: GroupChatMessage) {
+    if !target.media.is_empty() && !incoming.media.is_empty() {
+      Self::merge_message_media_sync_blobs(target, &incoming);
+    }
+    if target.remote_id.is_none() && incoming.remote_id.is_some() {
+      target.remote_id = incoming.remote_id;
+    }
+    if target.id.starts_with("cue-") && !incoming.id.starts_with("cue-") {
+      target.id = incoming.id;
+    }
+    if incoming.content.trim().len() > target.content.trim().len() {
+      target.content = incoming.content;
+    }
+    if target.media.is_empty() && !incoming.media.is_empty() {
+      target.media = incoming.media;
+    }
+    if target.status != GroupReplyStatus::Done && incoming.status == GroupReplyStatus::Done {
+      target.status = GroupReplyStatus::Done;
+      target.error = None;
+      target.stage_label = None;
+    }
+  }
+
   pub(super) async fn merge_cue_remote_messages(
     self: &Arc<Self>,
     app: &AppHandle,
@@ -1227,11 +1311,14 @@ impl SessionManager {
             continue;
           }
 
-          if let Some(existing) = chat
-            .messages
-            .iter_mut()
-            .find(|lm| lm.remote_id.as_deref() == Some(m.id.as_str()))
-          {
+          let cue_local_id = format!("cue-{}", m.id);
+          if let Some(existing) = chat.messages.iter_mut().find(|lm| {
+            lm.remote_id.as_deref() == Some(m.id.as_str()) || lm.id == cue_local_id
+          }) {
+            if existing.remote_id.is_none() {
+              existing.remote_id = Some(m.id.clone());
+              dirty = true;
+            }
             if existing.status == GroupReplyStatus::Done
               && !clean_text.is_empty()
               && clean_text != existing.content.trim()
@@ -1258,29 +1345,46 @@ impl SessionManager {
             }
           }
 
-          let matched_local = chat.messages.iter_mut().find(|lm| {
-            if lm.remote_id.is_some() || lm.role != m.role {
-              return false;
-            }
-            if m.created_at_ms > 0 && lm.created_at_ms.abs_diff(m.created_at_ms) > 180_000 {
-              return false;
+          let last_user_idx = chat.messages.iter().rposition(|lm| lm.role == "user");
+          let matched_local_idx = chat.messages.iter().enumerate().rev().find_map(|(idx, lm)| {
+            if lm.role != m.role {
+              return None;
             }
             let lt = lm.content.trim();
             if lt.is_empty() {
-              return false;
+              return None;
             }
-            lt == clean_text
-              || (lt.len() >= 12 && (clean_text.starts_with(lt) || lt.starts_with(&clean_text)))
+            let in_latest_assistant_turn =
+              m.role == "assistant" && last_user_idx.is_none_or(|ui| idx > ui);
+            let within_window = m.created_at_ms == 0
+              || lm.created_at_ms == 0
+              || lm.created_at_ms.abs_diff(m.created_at_ms) <= 600_000;
+            if lt == clean_text && (within_window || in_latest_assistant_turn) {
+              return Some(idx);
+            }
+            if lm.remote_id.is_none()
+              && within_window
+              && lt.len() >= 12
+              && (clean_text.starts_with(lt) || lt.starts_with(&clean_text))
+            {
+              return Some(idx);
+            }
+            None
           });
-          if let Some(lm) = matched_local {
-            lm.remote_id = Some(m.id);
+          if let Some(idx) = matched_local_idx {
+            let lm = &mut chat.messages[idx];
+            if lm.remote_id.is_none() {
+              lm.remote_id = Some(m.id);
+              dirty = true;
+            }
             if lm.status == GroupReplyStatus::Done && clean_text.len() > lm.content.trim().len() {
               lm.content = clean_text;
+              dirty = true;
             }
             if !media.is_empty() && lm.media.is_empty() {
               lm.media = media;
+              dirty = true;
             }
-            dirty = true;
             continue;
           }
 
@@ -1371,6 +1475,9 @@ impl SessionManager {
 
         if dirty {
           chat.messages.sort_by_key(|m| m.created_at_ms);
+        }
+        if Self::dedup_direct_chat_messages(&mut chat.messages) {
+          dirty = true;
         }
       }
 

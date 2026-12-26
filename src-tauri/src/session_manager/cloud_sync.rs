@@ -581,18 +581,41 @@ impl SessionManager {
   fn merge_chat_messages(local: &mut Vec<GroupChatMessage>, incoming: Vec<GroupChatMessage>) {
     let mut positions: HashMap<_, _> = local.iter().enumerate()
       .map(|(index, message)| (message.id.clone(), index)).collect();
+    let mut remote_positions: HashMap<_, _> = local.iter().enumerate()
+      .filter_map(|(index, message)| {
+        let rid = message.remote_id.as_deref()?.trim();
+        (!rid.is_empty()).then(|| ((message.role.clone(), rid.to_string()), index))
+      })
+      .collect();
     let previous = local.len();
     for message in incoming {
-      if let Some(&index) = positions.get(&message.id) {
+      let existing_idx = positions.get(&message.id).copied().or_else(|| {
+        let rid = message.remote_id.as_deref()?.trim();
+        (!rid.is_empty())
+          .then(|| remote_positions.get(&(message.role.clone(), rid.to_string())).copied())
+          .flatten()
+      });
+      if let Some(index) = existing_idx {
         Self::merge_message_media_sync_blobs(&mut local[index], &message);
+        if local[index].remote_id.is_none() && message.remote_id.is_some() {
+          local[index].remote_id = message.remote_id.clone();
+        }
+        if message.content.trim().len() > local[index].content.trim().len() {
+          local[index].content = message.content;
+        }
       } else {
-        positions.insert(message.id.clone(), local.len());
+        let idx = local.len();
+        positions.insert(message.id.clone(), idx);
+        if let Some(rid) = message.remote_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+          remote_positions.insert((message.role.clone(), rid.to_string()), idx);
+        }
         local.push(message);
       }
     }
     if local.len() != previous {
       local.sort_by_key(|message| message.created_at_ms);
     }
+    Self::dedup_direct_chat_messages(local);
   }
 
   fn merge_chat_topic(chat: &mut CueDirectChatRecord, topic: DirectChatTopic) {
@@ -4145,7 +4168,39 @@ impl SessionManager {
               chat.thread_url = thread_url;
               changed = true;
             }
-            if let Some(existing_msg) = chat.messages.iter_mut().find(|m| m.id == message.id) {
+            let incoming_rid = message
+              .remote_id
+              .as_deref()
+              .map(str::trim)
+              .filter(|s| !s.is_empty())
+              .map(ToString::to_string);
+            let incoming_text = message.content.trim().to_string();
+            let matched_idx = chat
+              .messages
+              .iter()
+              .position(|m| m.id == message.id)
+              .or_else(|| {
+                incoming_rid.as_deref().and_then(|rid| {
+                  chat.messages.iter().position(|m| {
+                    m.role == message.role
+                      && m.remote_id.as_deref().map(str::trim) == Some(rid)
+                  })
+                })
+              })
+              .or_else(|| {
+                if !incoming_text.is_empty() && message.role == "assistant" {
+                  chat.messages.iter().rposition(|m| {
+                    m.role == "assistant"
+                      && m.content.trim() == incoming_text
+                      && (m.created_at_ms == 0
+                        || message.created_at_ms == 0
+                        || m.created_at_ms.abs_diff(message.created_at_ms) <= 600_000)
+                  })
+                } else {
+                  None
+                }
+              });
+            if let Some(existing_msg) = matched_idx.map(|i| &mut chat.messages[i]) {
               let media_merged = Self::merge_message_media_sync_blobs(existing_msg, &message);
               let existing_terminal = matches!(
                 existing_msg.status,
@@ -4178,7 +4233,17 @@ impl SessionManager {
                   || (existing_msg.media.is_empty() && !message.media.is_empty())
               };
               if should_update {
+                let keep_local_id =
+                  !existing_msg.id.starts_with("cue-") && message.id.starts_with("cue-");
+                let prev_id = existing_msg.id.clone();
+                let prev_rid = existing_msg.remote_id.clone();
                 *existing_msg = message;
+                if keep_local_id {
+                  existing_msg.id = prev_id;
+                }
+                if existing_msg.remote_id.is_none() {
+                  existing_msg.remote_id = prev_rid;
+                }
                 changed = true;
               } else if media_merged {
                 changed = true;
@@ -4186,6 +4251,7 @@ impl SessionManager {
             } else {
               chat.messages.push(message);
               chat.messages.sort_by_key(|m| m.created_at_ms);
+              Self::dedup_direct_chat_messages(&mut chat.messages);
               changed = true;
             }
           }

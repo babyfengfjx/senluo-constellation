@@ -18700,7 +18700,18 @@ function renderDirectChatShell(state: ManagerSnapshot, cfg: DirectShellConfig): 
   const directChat: CueDirectChatRecord | undefined = (state.cueDirectChats ?? []).find(
     (c) => (c.providerId ?? "cue") === cfg.providerId && c.accountUuid === cfg.uuid
   );
-  const allMessages = directChat?.messages ?? [];
+  const rawMessages = directChat?.messages ?? [];
+  const allMessages = rawMessages.filter((msg, idx) => {
+    if (idx === 0 || msg.role !== "assistant" || msg.status !== "done") return true;
+    const prev = rawMessages[idx - 1];
+    if (prev.role !== "assistant" || prev.status !== "done") return true;
+    const curText = msg.content.trim();
+    const prevText = prev.content.trim();
+    if (!curText || curText !== prevText) return true;
+    const curMediaCount = msg.media?.length ?? 0;
+    const prevMediaCount = prev.media?.length ?? 0;
+    return curMediaCount > prevMediaCount;
+  });
   const q = directSearchQuery.trim().toLowerCase();
   const draftKey = `${cfg.providerId}:${cfg.uuid}`;
   const owner = `direct:${draftKey}:${directChat?.activeTopicId ?? ""}`;

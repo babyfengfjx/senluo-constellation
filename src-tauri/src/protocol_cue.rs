@@ -1041,6 +1041,14 @@ pub struct CueSendResult {
   pub assistant_remote_id: Option<String>,
 }
 
+fn normalize_cue_ts_ms(ts: u64) -> u64 {
+  if (1_000_000_000..10_000_000_000).contains(&ts) {
+    ts.saturating_mul(1_000)
+  } else {
+    ts
+  }
+}
+
 fn extract_event_content(ev: &serde_json::Map<String, Value>) -> String {
   let raw = ev.get("content").and_then(|v| v.as_str()).unwrap_or("");
   if !raw.is_empty() {
@@ -1355,13 +1363,15 @@ impl CueStreamAccumulator {
   }
 
   pub fn combined_text(&self) -> String {
-    let parts: Vec<&str> = self
-      .active_order
-      .iter()
-      .filter_map(|id| self.streams.get(id))
-      .map(|s| s.trim())
-      .filter(|s| !s.is_empty())
-      .collect();
+    let mut parts: Vec<&str> = Vec::new();
+    for id in &self.active_order {
+      if let Some(s) = self.streams.get(id) {
+        let trimmed = s.trim();
+        if !trimmed.is_empty() && parts.last().copied() != Some(trimmed) {
+          parts.push(trimmed);
+        }
+      }
+    }
     parts.join("\n\n")
   }
 }
@@ -2239,7 +2249,7 @@ fn scan_session_view_node(
         .unwrap_or("");
       let is_pending = pending_parent || msg_status == "pending";
       let ev_type = map.get("type").and_then(|v| v.as_str()).unwrap_or("");
-      let ev_ts = map.get("timestamp").and_then(|v| v.as_u64()).unwrap_or(0);
+      let ev_ts = normalize_cue_ts_ms(map.get("timestamp").and_then(|v| v.as_u64()).unwrap_or(0));
       if let Some(id) = map
         .get("id")
         .and_then(|v| v.as_str())
@@ -2319,7 +2329,27 @@ pub fn parse_session_view_messages(root: &Value) -> (Vec<CueRemoteMessage>, Opti
       .cmp(&b.created_at_ms)
       .then_with(|| a.id.cmp(&b.id))
   });
-  (list, latest_event_id)
+  let mut deduped: Vec<CueRemoteMessage> = Vec::with_capacity(list.len());
+  for msg in list {
+    let cur_text = msg.content.trim();
+    if let Some(prev) = deduped.last_mut() {
+      let prev_text = prev.content.trim();
+      let same_turn = prev.role == msg.role
+        && !cur_text.is_empty()
+        && prev_text == cur_text
+        && (prev.created_at_ms == 0
+          || msg.created_at_ms == 0
+          || prev.created_at_ms.abs_diff(msg.created_at_ms) <= 600_000);
+      if same_turn {
+        if msg.attachments.len() > prev.attachments.len() {
+          prev.attachments = msg.attachments;
+        }
+        continue;
+      }
+    }
+    deduped.push(msg);
+  }
+  (deduped, latest_event_id)
 }
 
 pub async fn fetch_session_messages(
@@ -2435,6 +2465,8 @@ pub async fn run_cue_session_listener(
   let mut acc = CueStreamAccumulator::default();
   let mut emitted_sigs: std::collections::HashMap<String, (usize, usize)> =
     std::collections::HashMap::new();
+  let mut emitted_texts: std::collections::VecDeque<String> =
+    std::collections::VecDeque::with_capacity(24);
   let mut delta_ts: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
   let mut last_activity = Instant::now();
 
@@ -2473,7 +2505,7 @@ pub async fn run_cue_session_listener(
                     ev.get("targetEventId").and_then(|v| v.as_str()),
                     ev.get("timestamp").and_then(|v| v.as_u64()),
                   ) {
-                    delta_ts.entry(tid.to_string()).or_insert(ts);
+                    delta_ts.entry(tid.to_string()).or_insert(normalize_cue_ts_ms(ts));
                   }
                 }
               }
@@ -2486,9 +2518,19 @@ pub async fn run_cue_session_listener(
               let mut out_batch: Vec<CueRemoteMessage> = Vec::new();
               for (_, msg) in direct_msgs {
                 if msg.role == "assistant" {
+                  let clean = msg.content.trim().to_string();
                   let sig = (msg.content.len(), msg.attachments.len());
-                  if emitted_sigs.get(&msg.id) != Some(&sig) {
+                  let dup_text_without_new_media = !clean.is_empty()
+                    && msg.attachments.is_empty()
+                    && emitted_texts.iter().any(|t| t == &clean);
+                  if emitted_sigs.get(&msg.id) != Some(&sig) && !dup_text_without_new_media {
                     emitted_sigs.insert(msg.id.clone(), sig);
+                    if !clean.is_empty() {
+                      if emitted_texts.len() >= 20 {
+                        emitted_texts.pop_front();
+                      }
+                      emitted_texts.push_back(clean);
+                    }
                     out_batch.push(msg);
                   }
                 }
@@ -2501,7 +2543,15 @@ pub async fn run_cue_session_listener(
                   if let Some(txt) = acc.streams.get(id) {
                     let clean = txt.trim();
                     if !clean.is_empty() {
+                      if emitted_texts.iter().any(|t| t == clean) {
+                        emitted_sigs.insert(id.clone(), (clean.len(), 0));
+                        continue;
+                      }
                       emitted_sigs.insert(id.clone(), (clean.len(), 0));
+                      if emitted_texts.len() >= 20 {
+                        emitted_texts.pop_front();
+                      }
+                      emitted_texts.push_back(clean.to_string());
                       out_batch.push(CueRemoteMessage {
                         id: id.clone(),
                         role: "assistant".to_string(),
