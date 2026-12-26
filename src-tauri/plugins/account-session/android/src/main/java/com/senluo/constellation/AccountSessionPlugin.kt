@@ -229,6 +229,13 @@ class DownloadApkArgs {
     var userAgent: String = ""
 }
 
+@InvokeArg
+class ExportDiagnosticFileArgs {
+    var source: String = ""
+    var filename: String = ""
+    var share: Boolean = true
+}
+
 internal object ExternalBrowserLauncher {
     private val INTERNAL_HOSTS = setOf(
         "tauri.localhost",
@@ -1218,7 +1225,7 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
                         percent = 0,
                         message = AccountSessionLanguage.text("正在连接下载服务器...", "Connecting to download server…"),
                     )
-                    conn = openHttpConnection(args.url, args.userAgent, null, 60_000)
+                    conn = openHttpConnection(args.url, args.userAgent, null, 120_000)
                     val status = conn.responseCode
                     if (status !in 200..299) {
                         throw IllegalStateException(AccountSessionLanguage.text("下载更新包失败（HTTP $status）", "Failed to download update (HTTP $status)"))
@@ -1292,6 +1299,14 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
                     }
                     lastDownloadedUrl = args.url
                     lastDownloadedPath = targetFile.absolutePath
+                } else {
+                    AccountSessionCoordinator.emitUpdateProgress(
+                        stage = "verifying",
+                        downloaded = targetFile.length(),
+                        total = targetFile.length(),
+                        percent = 100,
+                        message = AccountSessionLanguage.text("已命中本地已校验安装包，正在调起安装...", "Using verified cached installer…"),
+                    )
                 }
 
                 activity.runOnUiThread {
@@ -1323,11 +1338,19 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
                             return@runOnUiThread
                         }
 
-                        val apkUri = FileProvider.getUriForFile(
-                            activity,
-                            "${activity.packageName}.fileprovider",
-                            targetFile,
-                        )
+                        val apkUri = runCatching {
+                            FileProvider.getUriForFile(
+                                activity,
+                                "${activity.packageName}.downloadprovider",
+                                targetFile,
+                            )
+                        }.getOrElse {
+                            FileProvider.getUriForFile(
+                                activity,
+                                "${activity.packageName}.fileprovider",
+                                targetFile,
+                            )
+                        }
                         val installIntent = Intent(Intent.ACTION_VIEW).apply {
                             setDataAndType(apkUri, "application/vnd.android.package-archive")
                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -1442,6 +1465,75 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
                 invoke.resolve(JSObject().apply { put("location", location) })
             } catch (error: Throwable) {
                 invoke.reject(error.message ?: AccountSessionLanguage.text("保存文件失败", "Could not save file"))
+            }
+        }
+    }
+
+    @Command
+    fun exportDiagnosticFile(invoke: Invoke) {
+        val args = invoke.parseArgs(ExportDiagnosticFileArgs::class.java)
+        val context = activity.applicationContext
+        thread(name = "maam-export-diag") {
+            try {
+                val shareDir = File(context.cacheDir, "diag_share").canonicalFile
+                val source = File(args.source).canonicalFile
+                require(source.parentFile == shareDir && source.isFile) {
+                    AccountSessionLanguage.text("诊断日志文件不存在", "Diagnostic log file not found")
+                }
+                val rawName = args.filename.substringAfterLast('/').substringAfterLast('\\').trim()
+                val safeName = rawName
+                    .replace(Regex("""[^A-Za-z0-9._-]"""), "_")
+                    .trimStart('.')
+                    .ifEmpty { "senluo-diag.txt" }
+                    .let { if (it.endsWith(".txt", ignoreCase = true)) it else "$it.txt" }
+                val saved = AndroidDownloads.save(context, safeName, "text/plain") { out ->
+                    source.inputStream().use { input -> input.copyTo(out) }
+                }
+                val location = when {
+                    saved.publicDownloads -> "Download/${saved.filename}"
+                    else -> saved.directory?.resolve(saved.filename)?.absolutePath ?: saved.filename
+                }
+                val cutoffMs = System.currentTimeMillis() - 60L * 60L * 1000L
+                shareDir.listFiles()?.forEach { f ->
+                    if (f.canonicalFile != source && f.lastModified() < cutoffMs) {
+                        runCatching { f.delete() }
+                    }
+                }
+                if (!args.share) {
+                    invoke.resolve(JSObject().apply {
+                        put("location", location)
+                        put("shared", false)
+                    })
+                    return@thread
+                }
+                activity.runOnUiThread {
+                    val shared = runCatching {
+                        val shareUri = FileProvider.getUriForFile(
+                            activity,
+                            "${activity.packageName}.downloadprovider",
+                            source,
+                        )
+                        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_STREAM, shareUri)
+                            putExtra(Intent.EXTRA_SUBJECT, safeName)
+                            clipData = ClipData.newRawUri(safeName, shareUri)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        val chooserTitle = AccountSessionLanguage.text("分享脱敏诊断日志", "Share sanitized diagnostic log")
+                        val chooser = Intent.createChooser(sendIntent, chooserTitle).apply {
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        activity.startActivity(chooser)
+                        true
+                    }.getOrDefault(false)
+                    invoke.resolve(JSObject().apply {
+                        put("location", location)
+                        put("shared", shared)
+                    })
+                }
+            } catch (error: Throwable) {
+                invoke.reject(error.message ?: AccountSessionLanguage.text("导出诊断日志失败", "Could not export diagnostic log"))
             }
         }
     }

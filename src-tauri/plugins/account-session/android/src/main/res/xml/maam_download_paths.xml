@@ -5,4 +5,6 @@
     <external-path name="public_downloads" path="Download/" />
     <external-path name="public_pictures_senluo" path="Pictures/Senluo/" />
     <external-path name="public_movies_senluo" path="Movies/Senluo/" />
+    <cache-path name="app_updates" path="updates/" />
+    <cache-path name="diag_share" path="diag_share/" />
 </paths>

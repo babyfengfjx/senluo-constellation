@@ -624,6 +624,36 @@ pub async fn save_download(
 }
 
 #[cfg(target_os = "android")]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AndroidExportDiagnosticResponse {
+  pub location: String,
+  pub shared: bool,
+}
+
+#[cfg(target_os = "android")]
+pub async fn export_diagnostic_file(
+  app: &AppHandle,
+  source: &std::path::Path,
+  filename: &str,
+  share: bool,
+) -> Result<AndroidExportDiagnosticResponse, String> {
+  let bridge = app.state::<MobileSessionBridge<tauri::Wry>>();
+  bridge
+    .0
+    .run_mobile_plugin_async(
+      "exportDiagnosticFile",
+      serde_json::json!({
+        "source": source,
+        "filename": filename,
+        "share": share,
+      }),
+    )
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[cfg(target_os = "android")]
 pub async fn download_and_install_apk(
   app: &AppHandle,
   url: &str,

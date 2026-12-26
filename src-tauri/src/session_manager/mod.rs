@@ -4947,32 +4947,67 @@ impl SessionManager {
     );
     let byte_size = bundle.len();
     let filename = format!("senluo-diag-{}.txt", now_ms() / 1000);
-    #[cfg(desktop)]
-    let configured_dir = self.configured_download_directory();
-    #[cfg(not(desktop))]
-    let configured_dir: Option<PathBuf> = None;
-    let base_dir = configured_dir
-      .or_else(|| app.path().download_dir().ok().filter(|p| p.is_dir()))
-      .unwrap_or_else(|| app_data_dir.clone());
-    let dest = base_dir.join(&filename);
-    let fallback_dest = app_data_dir.join(&filename);
-    let written_path = if std::fs::write(&dest, bundle.as_bytes()).is_ok() {
-      dest
-    } else {
-      std::fs::write(&fallback_dest, bundle.as_bytes())
-        .map_err(|e| format!("写入本地诊断日志失败: {e}"))?;
-      fallback_dest
-    };
-    crate::observability::record_feature("diag.export");
-    let path_str = written_path.to_string_lossy().to_string();
-    Ok(crate::observability::DiagnosticSubmitResult {
-      report_id: None,
-      uploaded: false,
-      saved_local_path: Some(path_str.clone()),
-      log_lines,
-      byte_size,
-      message: format!("已导出脱敏诊断日志：{path_str}"),
-    })
+    #[cfg(target_os = "android")]
+    {
+      let _ = &app_data_dir;
+      let cache_root = app
+        .path()
+        .app_cache_dir()
+        .map_err(|e| format!("获取缓存目录失败: {e}"))?;
+      let share_dir = cache_root.join("diag_share");
+      std::fs::create_dir_all(&share_dir)
+        .map_err(|e| format!("创建诊断日志临时目录失败: {e}"))?;
+      let staged_path = share_dir.join(&filename);
+      std::fs::write(&staged_path, bundle.as_bytes())
+        .map_err(|e| format!("写入临时诊断日志失败: {e}"))?;
+      let exported =
+        crate::platform::mobile::export_diagnostic_file(app, &staged_path, &filename, true)
+          .await
+          .map_err(|e| format!("导出诊断日志失败: {e}"))?;
+      crate::observability::record_feature("diag.export");
+      let message = if exported.shared {
+        format!("已保存至 {} 并调起系统分享（可直接发给微信或文件助手）", exported.location)
+      } else {
+        format!("已导出脱敏诊断日志：{}", exported.location)
+      };
+      return Ok(crate::observability::DiagnosticSubmitResult {
+        report_id: None,
+        uploaded: false,
+        saved_local_path: Some(exported.location),
+        log_lines,
+        byte_size,
+        message,
+      });
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+      #[cfg(desktop)]
+      let configured_dir = self.configured_download_directory();
+      #[cfg(not(desktop))]
+      let configured_dir: Option<PathBuf> = None;
+      let base_dir = configured_dir
+        .or_else(|| app.path().download_dir().ok().filter(|p| p.is_dir()))
+        .unwrap_or_else(|| app_data_dir.clone());
+      let dest = base_dir.join(&filename);
+      let fallback_dest = app_data_dir.join(&filename);
+      let written_path = if std::fs::write(&dest, bundle.as_bytes()).is_ok() {
+        dest
+      } else {
+        std::fs::write(&fallback_dest, bundle.as_bytes())
+          .map_err(|e| format!("写入本地诊断日志失败: {e}"))?;
+        fallback_dest
+      };
+      crate::observability::record_feature("diag.export");
+      let path_str = written_path.to_string_lossy().to_string();
+      Ok(crate::observability::DiagnosticSubmitResult {
+        report_id: None,
+        uploaded: false,
+        saved_local_path: Some(path_str.clone()),
+        log_lines,
+        byte_size,
+        message: format!("已导出脱敏诊断日志：{path_str}"),
+      })
+    }
   }
 
   pub async fn submit_diagnostic_report(

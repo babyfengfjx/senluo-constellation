@@ -4402,9 +4402,54 @@ function scheduleDownloadToastDismiss(): void {
   }, 12000);
 }
 
+const AUTO_UPDATE_PREF_KEY = "senluo_auto_update_enabled";
+const AUTO_UPDATE_HANDLED_VER_KEY = "senluo_auto_update_handled_ver";
+
+function isAutoUpdateEnabled(platform?: ManagerSnapshot["platform"]): boolean {
+  try {
+    const raw = localStorage.getItem(AUTO_UPDATE_PREF_KEY);
+    if (raw === "1") return true;
+    if (raw === "0") return false;
+  } catch {
+    // ignore storage errors
+  }
+  const plat = platform ?? snapshot?.platform;
+  return plat === "android";
+}
+
+function setAutoUpdateEnabled(enabled: boolean): void {
+  try {
+    localStorage.setItem(AUTO_UPDATE_PREF_KEY, enabled ? "1" : "0");
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function getHandledAutoUpdateVersion(): string {
+  try {
+    return (localStorage.getItem(AUTO_UPDATE_HANDLED_VER_KEY) || "").trim();
+  } catch {
+    return "";
+  }
+}
+
+function setHandledAutoUpdateVersion(version: string): void {
+  try {
+    if (version.trim()) {
+      localStorage.setItem(AUTO_UPDATE_HANDLED_VER_KEY, version.trim());
+    } else {
+      localStorage.removeItem(AUTO_UPDATE_HANDLED_VER_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
 const updateState: {
   checking: boolean;
   installing: boolean;
+  autoDownloading: boolean;
+  dismissedVersion: string | null;
   result: UpdateCheckResult | null;
   progress: UpdateProgressEvent | null;
   error: string | null;
@@ -4415,6 +4460,8 @@ const updateState: {
 } = {
   checking: false,
   installing: false,
+  autoDownloading: false,
+  dismissedVersion: null,
   result: null,
   progress: null,
   error: null,
@@ -10677,6 +10724,7 @@ async function runCheckForUpdates(silent: boolean): Promise<void> {
       rerenderPreservingScroll();
     }
   }
+  let shouldAutoDownloadAndroid = false;
   try {
     const res = await invoke<UpdateCheckResult>("check_for_updates");
     updateState.result = res;
@@ -10685,6 +10733,16 @@ async function runCheckForUpdates(silent: boolean): Promise<void> {
     updateState.lastFailedAt = 0;
     if (res.forceUpdateRequired && modal.kind !== "update") {
       await setModal({ kind: "update" });
+    }
+    if (
+      res.hasUpdate &&
+      res.downloadUrl &&
+      res.sha256 &&
+      snapshot?.platform === "android" &&
+      isAutoUpdateEnabled("android") &&
+      getHandledAutoUpdateVersion() !== res.latestVersion
+    ) {
+      shouldAutoDownloadAndroid = true;
     }
   } catch (err) {
     updateState.lastFailedAt = Date.now();
@@ -10704,6 +10762,12 @@ async function runCheckForUpdates(silent: boolean): Promise<void> {
       rerenderPreservingScroll();
     }
   }
+  if (shouldAutoDownloadAndroid && updateState.result?.hasUpdate && !updateState.installing) {
+    const targetVer = updateState.result.latestVersion;
+    setHandledAutoUpdateVersion(targetVer);
+    logClientDiagnostic("INFO", "updater", `auto-download started for Android v${targetVer}`);
+    void runDownloadAndInstall({ auto: true });
+  }
 }
 
 async function maybeAutoCheckForUpdates(): Promise<void> {
@@ -10721,10 +10785,12 @@ async function maybeAutoCheckForUpdates(): Promise<void> {
   }
 }
 
-async function runDownloadAndInstall(): Promise<void> {
+async function runDownloadAndInstall(opts?: { auto?: boolean }): Promise<void> {
   const res = updateState.result;
   if (!res?.downloadUrl || updateState.checking || updateState.installing) return;
+  const isAuto = Boolean(opts?.auto);
   updateState.installing = true;
+  updateState.autoDownloading = isAuto;
   updateState.error = null;
   updateState.outcomeStatus = null;
   updateState.outcomeMessage = null;
@@ -10734,7 +10800,7 @@ async function runDownloadAndInstall(): Promise<void> {
     downloaded: 0,
     total: res.size,
     percent: 0,
-    message: t("正在准备下载..."),
+    message: isAuto ? t("正在后台自动下载新版本...") : t("正在准备下载..."),
   };
   rerenderPreservingScroll();
   try {
@@ -10748,10 +10814,18 @@ async function runDownloadAndInstall(): Promise<void> {
     });
     updateState.outcomeStatus = outcome.status;
     updateState.outcomeMessage = outcome.message;
+    logClientDiagnostic("INFO", "updater", `install outcome (${outcome.status}) v${res.latestVersion}`);
   } catch (err) {
-    updateState.error = String(err);
+    const errStr = String(err);
+    updateState.error = errStr;
+    logClientDiagnostic("WARN", "updater", `download/install failed v${res.latestVersion}: ${errStr.slice(0, 240)}`);
+    if (isAuto) {
+      // 网络中断时允许下次重连或切回前台时自动重试
+      setHandledAutoUpdateVersion("");
+    }
   } finally {
     updateState.installing = false;
+    updateState.autoDownloading = false;
     rerenderPreservingScroll();
   }
 }
@@ -11363,12 +11437,23 @@ function renderUpdateModal(): string {
     ? `<button id="update-open-page-btn" class="btn" type="button">${tHtml("发布页")}</button>`
     : "";
 
+  const autoUpdateToggleHtml =
+    snapshot?.platform === "android"
+      ? `
+        <label class="setting-row" for="update-auto-toggle-checkbox" style="margin-top:10px;">
+          <span class="setting-label">${tHtml("发现新版本时自动拉包并调起安装")}</span>
+          <input id="update-auto-toggle-checkbox" class="setting-checkbox" type="checkbox" ${isAutoUpdateEnabled("android") ? "checked" : ""} />
+        </label>
+      `
+      : "";
+
   return `
     <div class="${modalOverlayClass()}" role="dialog" aria-modal="true">
       <div class="modal-card">
         <div class="modal-title">${title}</div>
         ${versionRow}
         ${bodyHtml}
+        ${autoUpdateToggleHtml}
         <div class="modal-footer">
           ${res?.forceUpdateRequired ? "" : `<button id="modal-cancel-btn" class="btn" type="button" ${updateState.installing ? "disabled" : ""}>${tHtml("关闭")}</button>`}
           <button id="update-github-btn" class="btn" type="button">GitHub</button>
@@ -12605,6 +12690,15 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
           <option value="en" lang="en" ${getLanguage() === "en" ? "selected" : ""}>English</option>
         </select>
       </label>
+      ${state.platform === "android" ? `
+      <div class="setting-field">
+        <label class="setting-row" for="modal-auto-update-checkbox">
+          <span class="setting-label">${tHtml("自动检测并拉取新版本安装包")}</span>
+          <input id="modal-auto-update-checkbox" class="setting-checkbox" type="checkbox" ${isAutoUpdateEnabled("android") ? "checked" : ""} />
+        </label>
+        <div class="modal-hint">${tHtml("启动或切回前台时自动检测新版本，校验 SHA-256 后自动调起系统安装器覆盖升级。")}</div>
+      </div>
+      ` : ""}
       <div class="appearance-section">
         <div class="appearance-row-head">
           <div>
@@ -13023,7 +13117,46 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
       `
       : "";
 
+    const diagSectionHtml = `
+      <div class="setting-field">
+        <div class="setting-field-head">
+          <span class="modal-desc">${tHtml(isMobile ? "导出脱敏诊断日志（保存并一键分享）" : "一键收集脱敏诊断日志（仅本地导出）")}</span>
+        </div>
+        <div class="modal-hint" style="margin-bottom:6px;">${tHtml(isMobile ? "遇到闪退、白屏、掉线或报错时可一键导出运行日志，自动保存到手机 Download 目录并调起系统分享（可直接发给微信/文件助手）；已自动脱敏 Cookie、Token、密钥与个人隐私。" : "遇到闪退、掉线或报错时可手动收集运行日志；已自动剥离 Cookie、Token、密钥、邮箱、手机号与本机用户名，决不会自动上传。")}</div>
+        <input id="modal-diag-summary-input" class="modal-input" maxlength="300" placeholder="${tHtml("补充遇到的问题简述（选填，例如：切号白屏 / 同步报错 / 群聊截断）")}" value="${escapeHtml(modal.diagSummary)}" ${saving || modal.diagBusy ? "disabled" : ""} />
+        <div class="preset-chips" style="margin-top:8px;">
+          <button id="modal-diag-export-btn" class="btn ${isMobile ? "primary " : ""}mini-test-btn" type="button" ${saving || modal.diagBusy ? "disabled" : ""}>${modal.diagBusy ? tHtml("导出中...") : tHtml(isMobile ? "导出并分享日志" : "导出本地日志")}</button>
+          <button id="modal-diag-preview-btn" class="btn mini-test-btn" type="button" ${saving || modal.diagBusy ? "disabled" : ""}>${modal.diagBusy ? tHtml("生成中...") : tHtml("预览脱敏日志")}</button>
+          ${!LOCAL_TELEMETRY_DISABLED && state.officialServerUrl?.trim() ? `<button id="modal-diag-submit-btn" class="btn primary mini-test-btn" type="button" ${saving || modal.diagBusy ? "disabled" : ""}>${tHtml("一键上报日志")}</button>` : ""}
+          ${!isMobile ? `<button id="modal-diag-open-dir-btn" class="btn mini-test-btn" type="button" ${saving ? "disabled" : ""}>${tHtml("打开日志目录")}</button>` : ""}
+        </div>
+        ${modal.diagError ? `<div class="update-error-box" style="margin-top:8px;" role="alert">${escapeHtml(tBackend(modal.diagError))}</div>` : ""}
+        ${
+          modal.diagResult
+            ? `<div class="diag-result-box">
+                <div>
+                  ${modal.diagResult.reportId ? `<span>${tHtml("工单号：")}</span><code class="mono">${escapeHtml(modal.diagResult.reportId)}</code>` : ""}
+                  <div class="modal-hint" style="margin-top:2px;">${escapeHtml(tBackend(modal.diagResult.message))}</div>
+                </div>
+                ${modal.diagResult.reportId ? `<button id="modal-diag-copy-id-btn" class="btn mini-test-btn" type="button">${tHtml("复制工单号")}</button>` : ""}
+              </div>`
+            : ""
+        }
+        ${
+          modal.diagPreview
+            ? `<div class="diag-preview-box">
+                <div class="modal-hint">${tHtml("环境摘要（已脱敏）")}</div>
+                <pre class="diag-preview-pre">${escapeHtml(JSON.stringify(modal.diagPreview.meta, null, 2))}</pre>
+                <div class="modal-hint" style="margin-top:6px;">${tHtml("脱敏日志预览（{0} 行 · {1} KB）", modal.diagPreview.logLines, Math.max(0.1, Number((modal.diagPreview.byteSize / 1024).toFixed(1))))}</div>
+                <pre class="diag-preview-pre">${escapeHtml(modal.diagPreview.logsPreview || "(empty)")}</pre>
+              </div>`
+            : ""
+        }
+      </div>
+    `;
+
     const networkTabHtml = `
+      ${isMobile ? diagSectionHtml : ""}
       ${supportsProxy ? `
       <div class="setting-field">
         <div class="setting-field-head">
@@ -13054,41 +13187,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
         <div class="modal-hint">${tHtml("默认关闭。开启后仅上报版本号、平台与功能使用计数，使用临时匿名标识且不携带云账号 Token；不包含账号、Cookie、聊天记录、提示词或代理地址，取消勾选后立即停止。")}</div>
       </div>
       ` : ""}
-      <div class="setting-field">
-        <div class="setting-field-head">
-          <span class="modal-desc">${tHtml("一键收集脱敏诊断日志（仅本地导出）")}</span>
-        </div>
-        <div class="modal-hint" style="margin-bottom:6px;">${tHtml("遇到闪退、掉线或报错时可手动收集运行日志；已自动剥离 Cookie、Token、密钥、邮箱、手机号与本机用户名，决不会自动上传。")}</div>
-        <input id="modal-diag-summary-input" class="modal-input" maxlength="300" placeholder="${tHtml("补充遇到的问题简述（选填，例如：macOS 切号闪退 / 群聊报 TLS 错误）")}" value="${escapeHtml(modal.diagSummary)}" ${saving || modal.diagBusy ? "disabled" : ""} />
-        <div class="preset-chips" style="margin-top:8px;">
-          <button id="modal-diag-preview-btn" class="btn mini-test-btn" type="button" ${saving || modal.diagBusy ? "disabled" : ""}>${modal.diagBusy ? tHtml("生成中...") : tHtml("预览脱敏日志")}</button>
-          ${!LOCAL_TELEMETRY_DISABLED && state.officialServerUrl?.trim() ? `<button id="modal-diag-submit-btn" class="btn primary mini-test-btn" type="button" ${saving || modal.diagBusy ? "disabled" : ""}>${tHtml("一键上报日志")}</button>` : ""}
-          <button id="modal-diag-export-btn" class="btn mini-test-btn" type="button" ${saving || modal.diagBusy ? "disabled" : ""}>${tHtml("导出本地日志")}</button>
-          ${!isMobile ? `<button id="modal-diag-open-dir-btn" class="btn mini-test-btn" type="button" ${saving ? "disabled" : ""}>${tHtml("打开日志目录")}</button>` : ""}
-        </div>
-        ${modal.diagError ? `<div class="update-error-box" style="margin-top:8px;" role="alert">${escapeHtml(tBackend(modal.diagError))}</div>` : ""}
-        ${
-          modal.diagResult
-            ? `<div class="diag-result-box">
-                <div>
-                  ${modal.diagResult.reportId ? `<span>${tHtml("工单号：")}</span><code class="mono">${escapeHtml(modal.diagResult.reportId)}</code>` : ""}
-                  <div class="modal-hint" style="margin-top:2px;">${escapeHtml(tBackend(modal.diagResult.message))}</div>
-                </div>
-                ${modal.diagResult.reportId ? `<button id="modal-diag-copy-id-btn" class="btn mini-test-btn" type="button">${tHtml("复制工单号")}</button>` : ""}
-              </div>`
-            : ""
-        }
-        ${
-          modal.diagPreview
-            ? `<div class="diag-preview-box">
-                <div class="modal-hint">${tHtml("环境摘要（已脱敏）")}</div>
-                <pre class="diag-preview-pre">${escapeHtml(JSON.stringify(modal.diagPreview.meta, null, 2))}</pre>
-                <div class="modal-hint" style="margin-top:6px;">${tHtml("脱敏日志预览（{0} 行 · {1} KB）", modal.diagPreview.logLines, Math.max(0.1, Number((modal.diagPreview.byteSize / 1024).toFixed(1))))}</div>
-                <pre class="diag-preview-pre">${escapeHtml(modal.diagPreview.logsPreview || "(empty)")}</pre>
-              </div>`
-            : ""
-        }
-      </div>
+      ${!isMobile ? diagSectionHtml : ""}
     `;
 
     const appearanceTabHtml = `
@@ -17846,8 +17945,23 @@ function renderMobileMeTab(state: ManagerSnapshot): string {
             <span class="me-cell-icon">${ICON_UPDATE}</span>
             <span class="me-cell-main">
               <span class="me-cell-label">${tHtml("检查更新")}</span>
+              <span class="me-cell-sub">${
+                hasUpdate
+                  ? tHtml("发现新版本 v{0} · 点击查看或安装", escapeHtml(updateState.result!.latestVersion))
+                  : state.platform === "android"
+                    ? tHtml(isAutoUpdateEnabled("android") ? "已开启自动检测并拉包更新" : "手动检测更新")
+                    : tHtml("检查最新安装包")
+              }</span>
             </span>
             ${hasUpdate ? `<span class="me-update-badge">v${escapeHtml(updateState.result!.latestVersion)}</span>` : ""}
+            <span class="me-cell-arrow">›</span>
+          </button>
+          <button id="mobile-export-diag-btn" class="me-cell" type="button">
+            <span class="me-cell-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg></span>
+            <span class="me-cell-main">
+              <span class="me-cell-label">${tHtml("导出诊断日志")}</span>
+              <span class="me-cell-sub">${tHtml("自动脱敏 · 保存至 Download 并一键分享")}</span>
+            </span>
             <span class="me-cell-arrow">›</span>
           </button>
           <button id="github-btn" class="me-cell" type="button">
@@ -17859,6 +17973,53 @@ function renderMobileMeTab(state: ManagerSnapshot): string {
             <span class="me-cell-arrow">›</span>
           </button>
         </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderMobileAutoUpdateBanner(state: ManagerSnapshot): string {
+  if (!isMobilePlatform(state.platform) || modal.kind === "update") return "";
+  const res = updateState.result;
+  if (!res?.hasUpdate || !res.downloadUrl) return "";
+  const isInstalling = updateState.installing;
+  const needsPerm = updateState.outcomeStatus === "needs_permission";
+  const launched = updateState.outcomeStatus === "installer_launched";
+  if (!isInstalling && !needsPerm && updateState.dismissedVersion === res.latestVersion) {
+    return "";
+  }
+  const prog = updateState.progress;
+  const ver = escapeHtml(res.latestVersion);
+  if (isInstalling) {
+    const isIndet = !prog || prog.percent === null;
+    const pctNum = prog && typeof prog.percent === "number" ? Math.max(0, Math.min(100, prog.percent)) : 0;
+    const pctText = prog ? formatProgressSummary(prog) : "";
+    const msgText = prog?.message ? tBackend(prog.message) : t("正在后台自动下载新版本...");
+    return `
+      <div id="mobile-auto-update-banner" class="mobile-auto-update-banner" role="status" aria-live="polite">
+        <div class="mobile-auto-update-row">
+          <span id="mobile-auto-update-text" class="mobile-auto-update-text">${tHtml("v{0} · ", ver)}${escapeHtml(msgText)}</span>
+          <span id="mobile-auto-update-pct" class="mobile-auto-update-pct">${escapeHtml(pctText)}</span>
+          <button id="mobile-auto-update-detail-btn" class="mobile-auto-update-btn" type="button">${tHtml("详情")}</button>
+        </div>
+        <div class="update-progress-track">
+          <div id="mobile-auto-update-bar" class="update-progress-fill ${isIndet ? "indeterminate" : ""}" ${isIndet ? "" : `data-bar-pct="${pctNum}"`}></div>
+        </div>
+      </div>
+    `;
+  }
+  const label = needsPerm
+    ? t("v{0} 已下载 · 授权未知来源后点击安装", res.latestVersion)
+    : launched
+      ? t("新版本 v{0} 已就绪，点击覆盖安装", res.latestVersion)
+      : t("发现新版本 v{0}", res.latestVersion);
+  const actionLabel = needsPerm || launched ? t("立即安装") : t("立即更新");
+  return `
+    <div id="mobile-auto-update-banner" class="mobile-auto-update-banner" role="status" aria-live="polite">
+      <div class="mobile-auto-update-row">
+        <span id="mobile-auto-update-text" class="mobile-auto-update-text">${escapeHtml(label)}</span>
+        <button id="mobile-auto-update-install-btn" class="mobile-auto-update-btn primary" type="button">${escapeHtml(actionLabel)}</button>
+        ${needsPerm ? "" : `<button id="mobile-auto-update-dismiss-btn" class="mobile-auto-update-close" type="button" aria-label="${tHtml("稍后提示")}">✕</button>`}
       </div>
     </div>
   `;
@@ -21325,6 +21486,7 @@ function render(): void {
             <div class="lg-blob lg-blob-3"></div>
           </div>
           ${renderGroupRightStage(snapshot)}
+          ${renderMobileAutoUpdateBanner(snapshot)}
           ${renderDesktopNoticeToast(snapshot)}
           ${renderDownloadToast()}
           ${renderModal(snapshot, provider)}
@@ -21345,6 +21507,7 @@ function render(): void {
             <div class="lg-blob lg-blob-3"></div>
           </div>
           <div class="mobile-im-body">${mobileBodyHtml}</div>
+          ${renderMobileAutoUpdateBanner(snapshot)}
           <nav class="mobile-bottom-nav" data-lg-lens-axis="x" aria-label="${tHtml("主导航")}">
             <button class="mobile-nav-item ${mobileTab === "messages" ? "active" : ""}" data-mobile-tab="messages" type="button">
               <span class="mobile-nav-icon">${ICON_CHAT_BUBBLE}${unreadTotal > 0 ? renderUnreadBadgeHtml(unreadTotal, "wx-unread-badge mobile-nav-badge") : anyGroupNeedsAuth ? `<span class="warn-dot" aria-hidden="true"></span>` : ""}</span>
@@ -26148,6 +26311,29 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
 
   document.querySelector("#settings-btn")?.addEventListener("click", () => {
     void openSettingsModal();
+  });
+  document.querySelector("#mobile-export-diag-btn")?.addEventListener("click", () => {
+    void openSettingsModal("network");
+  });
+  document.querySelector<HTMLInputElement>("#modal-auto-update-checkbox")?.addEventListener("change", (ev) => {
+    setAutoUpdateEnabled((ev.currentTarget as HTMLInputElement).checked);
+  });
+  document.querySelector<HTMLInputElement>("#update-auto-toggle-checkbox")?.addEventListener("change", (ev) => {
+    setAutoUpdateEnabled((ev.currentTarget as HTMLInputElement).checked);
+  });
+  document.querySelector("#mobile-auto-update-install-btn")?.addEventListener("click", async () => {
+    await runDownloadAndInstall();
+  });
+  document.querySelector("#mobile-auto-update-detail-btn")?.addEventListener("click", async () => {
+    if (modal.kind === "none") {
+      await setModal({ kind: "update" });
+    }
+  });
+  document.querySelector("#mobile-auto-update-dismiss-btn")?.addEventListener("click", () => {
+    if (updateState.result?.latestVersion) {
+      updateState.dismissedVersion = updateState.result.latestVersion;
+    }
+    rerenderPreservingScroll();
   });
   document.querySelectorAll<HTMLElement>("[data-open-im-settings]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -35730,6 +35916,26 @@ async function bootstrap(): Promise<void> {
       updateState.error = evt.message;
     }
     if (modal.kind !== "update") {
+      const mBar = document.querySelector<HTMLElement>("#mobile-auto-update-bar");
+      const mText = document.querySelector<HTMLElement>("#mobile-auto-update-text");
+      const mPct = document.querySelector<HTMLElement>("#mobile-auto-update-pct");
+      if (mBar && mText && mPct && lastRenderedUpdateStage === evt.stage && evt.stage !== "error") {
+        const ver = updateState.result?.latestVersion ?? "";
+        mText.textContent = `${ver ? `v${ver} · ` : ""}${tBackend(evt.message)}`;
+        mPct.textContent = formatProgressSummary(evt);
+        if (evt.percent === null) {
+          mBar.classList.add("indeterminate");
+          mBar.style.width = "";
+        } else {
+          mBar.classList.remove("indeterminate");
+          mBar.style.width = `${Math.max(0, Math.min(100, evt.percent))}%`;
+        }
+        return;
+      }
+      if (snapshot && isMobilePlatform(snapshot.platform)) {
+        lastRenderedUpdateStage = evt.stage;
+        rerenderPreservingScroll();
+      }
       return;
     }
     const barEl = document.querySelector<HTMLElement>("#update-progress-bar");

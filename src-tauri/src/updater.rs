@@ -8,6 +8,8 @@ use url::Url;
 
 const LATEST_MANIFEST_URL: &str =
   "https://github.com/babyfengfjx/senluo-constellation/releases/latest/download/latest.json";
+const GITHUB_LATEST_RELEASE_API_URL: &str =
+  "https://api.github.com/repos/babyfengfjx/senluo-constellation/releases/latest";
 const ALLOWED_GITHUB_RELEASE_PREFIX: &str =
   "/babyfengfjx/senluo-constellation/releases/download/";
 const RELEASES_PAGE_URL: &str =
@@ -595,41 +597,75 @@ pub async fn check_for_updates(app: &AppHandle) -> Result<UpdateCheckResult, Str
     }
   }
 
-  if let Ok((200..=299, body)) =
-    fetch_text_with_status(app, LATEST_MANIFEST_URL, &user_agent, Some("application/json")).await
+  let mut last_err: Option<String> = None;
+  match fetch_text_with_status(app, LATEST_MANIFEST_URL, &user_agent, Some("application/json")).await {
+    Ok((200..=299, body)) => {
+      if let Ok(manifest) = serde_json::from_str::<LatestManifest>(&body) {
+        let platform_key = crate::platform::current_platform_name();
+        if let Some(res) = manifest_to_update_result(app, &current_version, platform_key, manifest) {
+          return Ok(enrich_update_result(app, &user_agent, res).await);
+        }
+      } else {
+        last_err = Some("解析 latest.json 更新清单失败".to_string());
+      }
+    }
+    Ok((status, _)) => {
+      last_err = Some(format!("拉取 latest.json 失败（HTTP {status}）"));
+    }
+    Err(err) => {
+      last_err = Some(err);
+    }
+  }
+
+  // 次级兜底：GitHub Releases API（避免 latest/download 重定向偶发抖动）
+  if let Ok((200..=299, body)) = fetch_text_with_status(
+    app,
+    GITHUB_LATEST_RELEASE_API_URL,
+    &user_agent,
+    Some("application/vnd.github+json"),
+  )
+  .await
   {
-    if let Ok(manifest) = serde_json::from_str::<LatestManifest>(&body) {
-      let platform_key = crate::platform::current_platform_name();
-      if let Some(res) = manifest_to_update_result(app, &current_version, platform_key, manifest) {
+    if let Ok(rel) = serde_json::from_str::<GithubRelease>(&body) {
+      let latest_version = clean_version(&rel.tag_name).to_string();
+      if !latest_version.is_empty() {
+        let platform_key = crate::platform::current_platform_name();
+        let asset = select_github_asset(&rel.assets, platform_key);
+        let has_update = is_newer_version(&current_version, &latest_version);
+        let res = UpdateCheckResult {
+          current_version: current_version.clone(),
+          latest_version,
+          has_update,
+          release_notes: rel.body.unwrap_or_default(),
+          pub_date: rel.published_at,
+          download_url: asset.map(|a| a.browser_download_url.clone()),
+          sha256: asset.and_then(|a| extract_sha256_digest(a.digest.as_deref())),
+          filename: asset.map(|a| a.name.clone()),
+          size: asset.map(|a| a.size),
+          release_page_url: rel
+            .html_url
+            .unwrap_or_else(|| RELEASES_PAGE_URL.to_string()),
+          min_supported_version: None,
+          min_version_enforce_at_ms: None,
+          min_version_notice: None,
+          force_update_required: false,
+          grace_update_required: false,
+          hot_update_available: false,
+          hot_update_version: None,
+          hot_update_notes: None,
+          hot_update_changed_files: 0,
+          hot_update_total_files: 0,
+          hot_update_changed_bytes: 0,
+          active_hot_version: None,
+        };
         return Ok(enrich_update_result(app, &user_agent, res).await);
       }
     }
   }
 
-  Ok(UpdateCheckResult {
-    current_version: current_version.clone(),
-    latest_version: current_version,
-    has_update: false,
-    release_notes: String::new(),
-    pub_date: None,
-    download_url: None,
-    sha256: None,
-    filename: None,
-    size: None,
-    release_page_url: RELEASES_PAGE_URL.to_string(),
-    min_supported_version: None,
-    min_version_enforce_at_ms: None,
-    min_version_notice: None,
-    force_update_required: false,
-    grace_update_required: false,
-    hot_update_available: false,
-    hot_update_version: None,
-    hot_update_notes: None,
-    hot_update_changed_files: 0,
-    hot_update_total_files: 0,
-    hot_update_changed_bytes: 0,
-    active_hot_version: None,
-  })
+  let err_msg = last_err.unwrap_or_else(|| "检查更新失败，请检查网络连接".to_string());
+  crate::observability::log_event("WARN", "updater", &format!("check_for_updates failed: {err_msg}"));
+  Err(err_msg)
 }
 
 #[cfg(desktop)]
