@@ -1242,6 +1242,13 @@ class AccountWebActivity : AppCompatActivity() {
             } else {
                 AppCompatDelegate.MODE_NIGHT_NO
             }
+            setTheme(
+                if (initialDark) {
+                    androidx.appcompat.R.style.Theme_AppCompat_NoActionBar
+                } else {
+                    androidx.appcompat.R.style.Theme_AppCompat_Light_NoActionBar
+                }
+            )
         }
         runCatching { enableEdgeToEdge() }
         super.onCreate(savedInstanceState)
@@ -1800,9 +1807,7 @@ class AccountWebActivity : AppCompatActivity() {
 
                 override fun onPageFinished(view: WebView, url: String?) {
                     if (!ownsMainView(view, spec)) return
-                    if (isDarkUi()) {
-                        runCatching { view.evaluateJavascript(buildDarkModeInitScript(true), null) }
-                    }
+                    runCatching { view.evaluateJavascript(buildDarkModeInitScript(isDarkUi()), null) }
                     runCatching { view.evaluateJavascript(BLOB_DOWNLOAD_INIT_SCRIPT, null) }
                     snapshotLegacyVaultIfNeeded(spec, url)
                     spec.desktopBridgeScript?.takeIf { it.isNotBlank() }?.let { bridgeJs ->
@@ -2437,6 +2442,7 @@ class AccountWebActivity : AppCompatActivity() {
             }
             listOfNotNull(mainWebView, popupWebView).forEach { wv ->
                 applySingleWebViewDarkMode(wv, dark)
+                runCatching { wv.evaluateJavascript(buildDarkModeInitScript(dark), null) }
             }
         }
     }
@@ -2465,24 +2471,40 @@ class AccountWebActivity : AppCompatActivity() {
               try {
                 if (window !== window.top) return;
                 window.__maamAppDark = $flag;
-                const ensureMeta = () => {
-                  const head = document.head || document.documentElement;
-                  if (!head) return;
-                  let m = document.querySelector('meta[name="color-scheme"]');
-                  if ($flag) {
-                    if (!m) {
-                      m = document.createElement('meta');
-                      m.name = 'color-scheme';
-                      head.appendChild(m);
-                    }
-                    if (!/dark/i.test(m.content || '')) {
-                      m.content = 'dark light';
-                    }
+                if (!window.__maamMatchMediaPatched && typeof window.matchMedia === 'function') {
+                  window.__maamMatchMediaPatched = true;
+                  const origMatchMedia = window.matchMedia.bind(window);
+                  window.matchMedia = function(query) {
+                    const q = String(query || '').trim().toLowerCase();
+                    const isDarkQ = /^\(\s*prefers-color-scheme\s*:\s*dark\s*\)$/.test(q);
+                    const isLightQ = /^\(\s*prefers-color-scheme\s*:\s*light\s*\)$/.test(q);
+                    if (!isDarkQ && !isLightQ) return origMatchMedia(query);
+                    const base = origMatchMedia(query);
+                    return {
+                      media: base.media,
+                      get matches() { return isDarkQ ? Boolean(window.__maamAppDark) : !Boolean(window.__maamAppDark); },
+                      onchange: null,
+                      addListener(fn) { try { base.addListener(fn); } catch (_) {} },
+                      removeListener(fn) { try { base.removeListener(fn); } catch (_) {} },
+                      addEventListener(t, fn, o) { try { base.addEventListener(t, fn, o); } catch (_) {} },
+                      removeEventListener(t, fn, o) { try { base.removeEventListener(t, fn, o); } catch (_) {} },
+                      dispatchEvent(ev) { try { return base.dispatchEvent(ev); } catch (_) { return false; } },
+                    };
+                  };
+                }
+                const syncSiteTheme = () => {
+                  const host = (location.hostname || '').toLowerCase();
+                  const root = document.documentElement;
+                  if (!root) return;
+                  if (host === 'muse.ai' || host.endsWith('.muse.ai')) {
+                    root.classList.remove($flag ? 'light' : 'dark');
+                    root.classList.add($flag ? 'dark' : 'light');
+                    root.style.colorScheme = $flag ? 'dark' : 'light';
                   }
                 };
-                ensureMeta();
+                syncSiteTheme();
                 if (document.readyState === 'loading') {
-                  document.addEventListener('DOMContentLoaded', ensureMeta, { once: true });
+                  document.addEventListener('DOMContentLoaded', syncSiteTheme, { once: true });
                 }
               } catch (_) {}
             })();
@@ -2526,9 +2548,9 @@ class AccountWebActivity : AppCompatActivity() {
             }
             val dark = isDarkUi()
             applySingleWebViewDarkMode(wv, dark)
-            if (dark && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
                 runCatching {
-                    WebViewCompat.addDocumentStartJavaScript(wv, buildDarkModeInitScript(true), setOf("*"))
+                    WebViewCompat.addDocumentStartJavaScript(wv, buildDarkModeInitScript(dark), setOf("*"))
                 }
             }
             if (!isPopup && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {

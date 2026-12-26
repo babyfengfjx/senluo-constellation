@@ -589,6 +589,7 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
                 }
             }
             runCatching {
+                RecentAccountPages.discardAll()
                 AccountSessionCoordinator.currentActiveActivity()?.applyWebViewDarkTheme(dark)
             }
         }
