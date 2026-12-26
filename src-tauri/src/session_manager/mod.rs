@@ -6,7 +6,7 @@ use crate::providers::{
   all_provider_infos, classify_top_level_url, is_verified_callback_origin, resolve_provider,
   NavigationDecision, ProviderId, ProviderInfo, ProviderSpec,
 };
-#[cfg(desktop)]
+#[cfg(any(desktop, target_os = "android"))]
 use crate::site_adapters::SiteAdapterConfig;
 use crate::site_adapters::{self, SiteAdaptersSnapshot};
 use crate::storage::GroupChatMessage;

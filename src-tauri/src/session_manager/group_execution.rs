@@ -2933,7 +2933,7 @@ impl SessionManager {
         }
       };
       let app_data_dir = locked.app_data_dir.clone();
-      let view_id = self.next_view_id.fetch_add(1, Ordering::SeqCst);
+      let view_id = self.view_counter.fetch_add(1, Ordering::SeqCst);
       (acc, spec, resolved_proxy, app_data_dir, view_id)
     };
 
