@@ -697,7 +697,6 @@ async fn download_to_updates_cache(
   filename: &str,
   user_agent: &str,
 ) -> Result<(std::path::PathBuf, u64), String> {
-  use sha2::{Digest, Sha256};
   use std::io::Write;
   use tauri::Manager;
 
@@ -722,13 +721,37 @@ async fn download_to_updates_cache(
   }
 
   let part_path = updates_dir.join(format!("{filename}.part"));
-  let _ = std::fs::remove_file(&part_path);
+  let meta_path = updates_dir.join(format!("{filename}.part.meta"));
+  let expected_meta = format!("{url}\n{want}");
+  if part_path.is_file() {
+    let saved_meta = std::fs::read_to_string(&meta_path).unwrap_or_default();
+    if saved_meta != expected_meta {
+      let _ = std::fs::remove_file(&part_path);
+      let _ = std::fs::remove_file(&meta_path);
+    }
+  }
+  let _ = std::fs::write(&meta_path, &expected_meta);
 
-  emit_progress(app, "downloading", 0, None, Some(0), "正在连接下载服务器...");
+  let mut existing_bytes = std::fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
+  emit_progress(
+    app,
+    "downloading",
+    existing_bytes,
+    None,
+    if existing_bytes > 0 { None } else { Some(0) },
+    if existing_bytes > 0 {
+      "正在断点续传更新包..."
+    } else {
+      "正在连接下载服务器..."
+    },
+  );
 
   let client = build_http_client(user_agent, 600)?;
-  let mut resp = client
-    .get(url)
+  let mut req = client.get(url);
+  if existing_bytes > 0 {
+    req = req.header(reqwest::header::RANGE, format!("bytes={existing_bytes}-"));
+  }
+  let mut resp = req
     .send()
     .await
     .map_err(|e| format!("下载更新包失败: {e}"))?;
@@ -736,43 +759,92 @@ async fn download_to_updates_cache(
   if !is_allowed_redirect_download_url(resp.url()) {
     return Err("下载响应重定向到了不受信任的地址".to_string());
   }
-  if !resp.status().is_success() {
-    return Err(format!("下载更新包失败（HTTP {}）", resp.status().as_u16()));
-  }
 
-  let total = resp.content_length().filter(|&n| n > 0);
-  let mut file =
-    std::fs::File::create(&part_path).map_err(|e| format!("创建临时更新文件失败: {e}"))?;
-  let mut hasher = Sha256::new();
-  let mut downloaded: u64 = 0;
-  let mut last_emit = std::time::Instant::now();
-  let mut last_percent: Option<u8> = None;
-
-  while let Some(chunk) = resp
-    .chunk()
-    .await
-    .map_err(|e| {
+  let mut skip_transfer = false;
+  if resp.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE && existing_bytes > 0 {
+    if let Ok(actual) = compute_file_sha256_hex(&part_path) {
+      if actual == want {
+        skip_transfer = true;
+      }
+    }
+    if !skip_transfer {
       let _ = std::fs::remove_file(&part_path);
-      format!("读取下载数据失败: {e}")
-    })?
-  {
-    file.write_all(&chunk).map_err(|e| {
-      let _ = std::fs::remove_file(&part_path);
-      format!("写入临时更新文件失败: {e}")
-    })?;
-    hasher.update(&chunk);
-    downloaded = downloaded.saturating_add(chunk.len() as u64);
-
-    let pct = total.map(|t| ((downloaded.saturating_mul(100)) / t).min(100) as u8);
-    if last_emit.elapsed() >= std::time::Duration::from_millis(150) || (pct.is_some() && pct != last_percent) {
-      last_emit = std::time::Instant::now();
-      last_percent = pct;
-      emit_progress(app, "downloading", downloaded, total, pct, "正在下载更新包...");
+      existing_bytes = 0;
+      resp = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| format!("下载更新包失败: {e}"))?;
+      if !is_allowed_redirect_download_url(resp.url()) {
+        return Err("下载响应重定向到了不受信任的地址".to_string());
+      }
     }
   }
 
-  file.flush().map_err(|e| format!("刷新缓存失败: {e}"))?;
-  drop(file);
+  let mut downloaded: u64 = existing_bytes;
+  let mut total: Option<u64> = None;
+
+  if !skip_transfer {
+    if !resp.status().is_success() {
+      return Err(format!("下载更新包失败（HTTP {}）", resp.status().as_u16()));
+    }
+    let is_resume = resp.status() == reqwest::StatusCode::PARTIAL_CONTENT && existing_bytes > 0;
+    if !is_resume {
+      existing_bytes = 0;
+      downloaded = 0;
+    }
+    total = resp
+      .content_length()
+      .filter(|&n| n > 0)
+      .map(|len| if is_resume { existing_bytes.saturating_add(len) } else { len });
+
+    let mut file = if is_resume {
+      std::fs::OpenOptions::new()
+        .write(true)
+        .append(true)
+        .open(&part_path)
+        .map_err(|e| format!("打开续传临时文件失败: {e}"))?
+    } else {
+      std::fs::File::create(&part_path).map_err(|e| format!("创建临时更新文件失败: {e}"))?
+    };
+
+    let mut last_emit = std::time::Instant::now();
+    let mut last_percent: Option<u8> = None;
+
+    while let Some(chunk) = resp
+      .chunk()
+      .await
+      .map_err(|e| format!("读取下载数据失败（已保留断点，重试可续传）: {e}"))?
+    {
+      file
+        .write_all(&chunk)
+        .map_err(|e| format!("写入临时更新文件失败: {e}"))?;
+      downloaded = downloaded.saturating_add(chunk.len() as u64);
+
+      let pct = total.map(|t| ((downloaded.saturating_mul(100)) / t).min(100) as u8);
+      if last_emit.elapsed() >= std::time::Duration::from_millis(150)
+        || (pct.is_some() && pct != last_percent)
+      {
+        last_emit = std::time::Instant::now();
+        last_percent = pct;
+        emit_progress(
+          app,
+          "downloading",
+          downloaded,
+          total,
+          pct,
+          if is_resume {
+            "正在断点续传更新包..."
+          } else {
+            "正在下载更新包..."
+          },
+        );
+      }
+    }
+
+    file.flush().map_err(|e| format!("刷新缓存失败: {e}"))?;
+    drop(file);
+  }
 
   emit_progress(
     app,
@@ -783,9 +855,11 @@ async fn download_to_updates_cache(
     "正在校验更新包完整性...",
   );
 
-  let actual_hex = format!("{:x}", hasher.finalize());
+  let actual_hex = compute_file_sha256_hex(&part_path)
+    .map_err(|e| format!("校验临时更新文件失败: {e}"))?;
   if actual_hex != want {
     let _ = std::fs::remove_file(&part_path);
+    let _ = std::fs::remove_file(&meta_path);
     return Err("更新包 SHA-256 校验失败，请重试".to_string());
   }
 
@@ -793,9 +867,9 @@ async fn download_to_updates_cache(
     let _ = std::fs::remove_file(&dest_path);
   }
   std::fs::rename(&part_path, &dest_path).map_err(|e| {
-    let _ = std::fs::remove_file(&part_path);
     format!("保存更新包失败: {e}")
   })?;
+  let _ = std::fs::remove_file(&meta_path);
 
   if let Ok(entries) = std::fs::read_dir(&updates_dir) {
     for entry in entries.flatten() {

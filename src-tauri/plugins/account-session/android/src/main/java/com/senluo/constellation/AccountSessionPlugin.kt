@@ -1,6 +1,7 @@
 package com.senluo.constellation
 
 import android.app.Activity
+import android.app.DownloadManager
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
@@ -16,6 +17,7 @@ import android.net.NetworkRequest
 import android.net.Uri
 import android.net.http.SslError
 import android.os.Build
+import android.os.Environment
 import android.os.Message
 import android.os.PersistableBundle
 import android.os.SystemClock
@@ -1199,116 +1201,67 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
     fun downloadAndInstallApk(invoke: Invoke) {
         val args = invoke.parseArgs(DownloadApkArgs::class.java)
         thread(name = "maam-update-apk") {
-            var conn: HttpURLConnection? = null
             val rawName = args.filename.substringAfterLast('/').substringAfterLast('\\').trim()
             val safeName = rawName
                 .replace(Regex("""[^A-Za-z0-9._-]"""), "_")
                 .trimStart('.')
                 .ifEmpty { "update.apk" }
                 .let { if (it.endsWith(".apk", ignoreCase = true)) it else "$it.apk" }
-            val updatesDir = File(activity.cacheDir, "updates").apply { mkdirs() }
-            val targetFile = File(updatesDir, safeName)
-            val partFile = File(updatesDir, "$safeName.part")
+            val cacheUpdatesDir = File(activity.cacheDir, "updates").apply { mkdirs() }
+            val cacheTargetFile = File(cacheUpdatesDir, safeName)
+            val extDownloadsRoot = activity.applicationContext.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+            val extUpdatesDir = extDownloadsRoot?.let { File(it, "updates").apply { mkdirs() } }
+            val extTargetFile = extUpdatesDir?.let { File(it, safeName) }
             val expectedSha = args.sha256?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
 
+            fun isVerifiedApk(file: File?): Boolean {
+                if (file == null || !file.isFile || file.length() <= 0L) return false
+                return (expectedSha != null && computeSha256Hex(file) == expectedSha) ||
+                    (expectedSha == null && lastDownloadedUrl == args.url && lastDownloadedPath == file.absolutePath)
+            }
+
             try {
-                val canReuse = targetFile.exists() && targetFile.length() > 0L && (
-                    (expectedSha != null && computeSha256Hex(targetFile) == expectedSha) ||
-                        (expectedSha == null && lastDownloadedUrl == args.url && lastDownloadedPath == targetFile.absolutePath)
-                )
+                var readyFile: File? = when {
+                    isVerifiedApk(extTargetFile) -> extTargetFile
+                    isVerifiedApk(cacheTargetFile) -> cacheTargetFile
+                    else -> null
+                }
 
-                if (!canReuse) {
-                    AccountSessionCoordinator.emitUpdateProgress(
-                        stage = "downloading",
-                        downloaded = 0L,
-                        total = null,
-                        percent = 0,
-                        message = AccountSessionLanguage.text("正在连接下载服务器...", "Connecting to download server…"),
-                    )
-                    conn = openHttpConnection(args.url, args.userAgent, null, 120_000)
-                    val status = conn.responseCode
-                    if (status !in 200..299) {
-                        throw IllegalStateException(AccountSessionLanguage.text("下载更新包失败（HTTP $status）", "Failed to download update (HTTP $status)"))
-                    }
-                    val totalBytes = conn.contentLengthLong.takeIf { it > 0L }
-                    val digest = MessageDigest.getInstance("SHA-256")
-                    var downloaded = 0L
-                    var lastEmitTime = 0L
-                    var lastEmitPercent = -1
-
-                    if (partFile.exists()) {
-                        partFile.delete()
-                    }
-                    conn.inputStream.use { input ->
-                        FileOutputStream(partFile).use { output ->
-                            val buf = ByteArray(16 * 1024)
-                            while (true) {
-                                val n = input.read(buf)
-                                if (n <= 0) break
-                                output.write(buf, 0, n)
-                                digest.update(buf, 0, n)
-                                downloaded += n
-                                val pct = totalBytes?.let { ((downloaded * 100L) / it).toInt().coerceIn(0, 100) }
-                                val now = System.currentTimeMillis()
-                                if (now - lastEmitTime >= 150L || (pct != null && pct != lastEmitPercent)) {
-                                    lastEmitTime = now
-                                    if (pct != null) lastEmitPercent = pct
-                                    AccountSessionCoordinator.emitUpdateProgress(
-                                        stage = "downloading",
-                                        downloaded = downloaded,
-                                        total = totalBytes,
-                                        percent = pct,
-                                        message = AccountSessionLanguage.text("正在下载安装包...", "Downloading installer…"),
-                                    )
-                                }
-                            }
-                            output.fd.sync()
-                        }
-                    }
-
+                if (readyFile != null) {
                     AccountSessionCoordinator.emitUpdateProgress(
                         stage = "verifying",
-                        downloaded = downloaded,
-                        total = totalBytes,
-                        percent = 100,
-                        message = AccountSessionLanguage.text("正在校验安装包完整性...", "Verifying installer integrity…"),
-                    )
-                    val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
-                    if (expectedSha != null && actualSha != expectedSha) {
-                        partFile.delete()
-                        throw IllegalStateException(AccountSessionLanguage.text("安装包 SHA-256 校验失败，请重试", "Installer SHA-256 verification failed. Please retry."))
-                    }
-
-                    if (targetFile.exists()) {
-                        targetFile.delete()
-                    }
-                    if (!partFile.renameTo(targetFile)) {
-                        FileInputStream(partFile).use { input ->
-                            FileOutputStream(targetFile).use { output ->
-                                input.copyTo(output)
-                                output.fd.sync()
-                            }
-                        }
-                        partFile.delete()
-                    }
-
-                    updatesDir.listFiles()?.forEach { f ->
-                        if (f.name != targetFile.name) {
-                            f.delete()
-                        }
-                    }
-                    lastDownloadedUrl = args.url
-                    lastDownloadedPath = targetFile.absolutePath
-                } else {
-                    AccountSessionCoordinator.emitUpdateProgress(
-                        stage = "verifying",
-                        downloaded = targetFile.length(),
-                        total = targetFile.length(),
+                        downloaded = readyFile.length(),
+                        total = readyFile.length(),
                         percent = 100,
                         message = AccountSessionLanguage.text("已命中本地已校验安装包，正在调起安装...", "Using verified cached installer…"),
                     )
+                } else {
+                    // 优先使用 Android 系统 DownloadManager：原生支持后台下载、切后台不中断、断点续传与系统通知栏进度
+                    val dmResult = if (extUpdatesDir != null && extTargetFile != null) {
+                        downloadApkViaSystemDownloadManager(
+                            url = args.url,
+                            userAgent = args.userAgent,
+                            safeName = safeName,
+                            expectedSha = expectedSha,
+                            extUpdatesDir = extUpdatesDir,
+                            extTargetFile = extTargetFile,
+                        )
+                    } else {
+                        null
+                    }
+                    readyFile = dmResult ?: downloadApkWithHttpRangeResume(
+                        url = args.url,
+                        userAgent = args.userAgent,
+                        safeName = safeName,
+                        expectedSha = expectedSha,
+                        updatesDir = cacheUpdatesDir,
+                        targetFile = cacheTargetFile,
+                    )
+                    lastDownloadedUrl = args.url
+                    lastDownloadedPath = readyFile.absolutePath
                 }
 
+                val installFile = readyFile
                 activity.runOnUiThread {
                     try {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !activity.packageManager.canRequestPackageInstalls()) {
@@ -1325,8 +1278,8 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
                             )
                             AccountSessionCoordinator.emitUpdateProgress(
                                 stage = "needs_permission",
-                                downloaded = targetFile.length(),
-                                total = targetFile.length(),
+                                downloaded = installFile.length(),
+                                total = installFile.length(),
                                 percent = 100,
                                 message = msg,
                             )
@@ -1342,13 +1295,13 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
                             FileProvider.getUriForFile(
                                 activity,
                                 "${activity.packageName}.downloadprovider",
-                                targetFile,
+                                installFile,
                             )
                         }.getOrElse {
                             FileProvider.getUriForFile(
                                 activity,
                                 "${activity.packageName}.fileprovider",
-                                targetFile,
+                                installFile,
                             )
                         }
                         val installIntent = Intent(Intent.ACTION_VIEW).apply {
@@ -1362,8 +1315,8 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
                         )
                         AccountSessionCoordinator.emitUpdateProgress(
                             stage = "ready",
-                            downloaded = targetFile.length(),
-                            total = targetFile.length(),
+                            downloaded = installFile.length(),
+                            total = installFile.length(),
                             percent = 100,
                             message = msg,
                         )
@@ -1379,16 +1332,362 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
                     }
                 }
             } catch (t: Throwable) {
-                if (partFile.exists()) {
-                    partFile.delete()
-                }
                 val err = t.message ?: AccountSessionLanguage.text("下载更新包失败", "Failed to download update")
                 AccountSessionCoordinator.emitUpdateProgress("error", 0L, null, null, err)
                 invoke.reject(err)
+            }
+        }
+    }
+
+    private fun downloadApkViaSystemDownloadManager(
+        url: String,
+        userAgent: String,
+        safeName: String,
+        expectedSha: String?,
+        extUpdatesDir: File,
+        extTargetFile: File,
+    ): File? {
+        val dm = activity.applicationContext.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
+            ?: return null
+        val prefs = activity.applicationContext.getSharedPreferences("maam_update_prefs", Context.MODE_PRIVATE)
+        val savedId = prefs.getLong("dm_id", -1L)
+        val savedUrl = prefs.getString("dm_url", null)
+        val savedSha = prefs.getString("dm_sha256", null)
+
+        var downloadId = -1L
+        if (savedId > 0L && savedUrl == url && savedSha == (expectedSha ?: "")) {
+            val state = queryDownloadManagerState(dm, savedId)
+            if (state != null && (
+                state.status == DownloadManager.STATUS_PENDING ||
+                    state.status == DownloadManager.STATUS_RUNNING ||
+                    state.status == DownloadManager.STATUS_PAUSED ||
+                    state.status == DownloadManager.STATUS_SUCCESSFUL
+                )
+            ) {
+                downloadId = savedId
+            } else {
+                runCatching { dm.remove(savedId) }
+                prefs.edit().remove("dm_id").apply()
+            }
+        } else if (savedId > 0L) {
+            runCatching { dm.remove(savedId) }
+            prefs.edit().remove("dm_id").apply()
+        }
+
+        if (downloadId <= 0L) {
+            // 清理同名残留文件（避免 DownloadManager 自动改名为 -1.apk）
+            if (extTargetFile.exists()) {
+                runCatching { extTargetFile.delete() }
+            }
+            val parsedUri = runCatching { Uri.parse(url) }.getOrNull() ?: return null
+            if (!parsedUri.scheme.equals("https", ignoreCase = true)) {
+                return null
+            }
+            AccountSessionCoordinator.emitUpdateProgress(
+                stage = "downloading",
+                downloaded = 0L,
+                total = null,
+                percent = 0,
+                message = AccountSessionLanguage.text("已转入系统后台下载...", "Downloading in background…"),
+            )
+            downloadId = runCatching {
+                val req = DownloadManager.Request(parsedUri).apply {
+                    if (userAgent.isNotEmpty()) {
+                        addRequestHeader("User-Agent", userAgent)
+                    }
+                    setTitle(AccountSessionLanguage.text("森罗星群更新", "Senluo Update"))
+                    setDescription(safeName)
+                    setMimeType("application/vnd.android.package-archive")
+                    setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE)
+                    setAllowedOverMetered(true)
+                    setAllowedOverRoaming(true)
+                    setDestinationInExternalFilesDir(
+                        activity.applicationContext,
+                        Environment.DIRECTORY_DOWNLOADS,
+                        "updates/$safeName",
+                    )
+                }
+                dm.enqueue(req)
+            }.getOrElse {
+                return null
+            }
+            prefs.edit()
+                .putLong("dm_id", downloadId)
+                .putString("dm_url", url)
+                .putString("dm_sha256", expectedSha ?: "")
+                .apply()
+        }
+
+        var lastEmitTime = 0L
+        var lastEmitPercent = -1
+        var lastDownloaded = -1L
+        var pausedSinceMs = 0L
+        val deadlineMs = System.currentTimeMillis() + 30L * 60L * 1000L
+
+        while (System.currentTimeMillis() < deadlineMs) {
+            val state = queryDownloadManagerState(dm, downloadId) ?: return null
+            when (state.status) {
+                DownloadManager.STATUS_SUCCESSFUL -> {
+                    prefs.edit().remove("dm_id").apply()
+                    val downloadedFile = resolveDownloadManagerLocalFile(state.localUri) ?: extTargetFile
+                    if (!downloadedFile.isFile || downloadedFile.length() <= 0L) {
+                        runCatching { dm.remove(downloadId) }
+                        return null
+                    }
+                    AccountSessionCoordinator.emitUpdateProgress(
+                        stage = "verifying",
+                        downloaded = downloadedFile.length(),
+                        total = downloadedFile.length(),
+                        percent = 100,
+                        message = AccountSessionLanguage.text("正在校验安装包完整性...", "Verifying installer integrity…"),
+                    )
+                    if (expectedSha != null && computeSha256Hex(downloadedFile) != expectedSha) {
+                        runCatching { dm.remove(downloadId) }
+                        runCatching { downloadedFile.delete() }
+                        return null
+                    }
+                    extUpdatesDir.listFiles()?.forEach { f ->
+                        if (f.canonicalPath != downloadedFile.canonicalPath) {
+                            runCatching { f.delete() }
+                        }
+                    }
+                    return downloadedFile
+                }
+                DownloadManager.STATUS_FAILED -> {
+                    runCatching { dm.remove(downloadId) }
+                    prefs.edit().remove("dm_id").apply()
+                    return null
+                }
+                DownloadManager.STATUS_PAUSED -> {
+                    val now = System.currentTimeMillis()
+                    if (pausedSinceMs == 0L) pausedSinceMs = now
+                    val total = state.totalBytes.takeIf { it > 0L }
+                    val pct = total?.let { ((state.downloadedBytes * 100L) / it).toInt().coerceIn(0, 100) }
+                    if (now - lastEmitTime >= 600L) {
+                        lastEmitTime = now
+                        AccountSessionCoordinator.emitUpdateProgress(
+                            stage = "downloading",
+                            downloaded = state.downloadedBytes,
+                            total = total,
+                            percent = pct,
+                            message = AccountSessionLanguage.text("后台下载暂停中，等待网络自动恢复...", "Background download paused, waiting for network…"),
+                        )
+                    }
+                    // 若系统 DownloadManager 长时间卡在 paused（常见于仅支持应用内代理的网络），转由 HTTP Range 断点续传接力
+                    if (now - pausedSinceMs > 25_000L && state.downloadedBytes == 0L) {
+                        runCatching { dm.remove(downloadId) }
+                        prefs.edit().remove("dm_id").apply()
+                        return null
+                    }
+                    Thread.sleep(500L)
+                }
+                else -> {
+                    pausedSinceMs = 0L
+                    val now = System.currentTimeMillis()
+                    val total = state.totalBytes.takeIf { it > 0L }
+                    val pct = total?.let { ((state.downloadedBytes * 100L) / it).toInt().coerceIn(0, 100) }
+                    if (now - lastEmitTime >= 250L || (pct != null && pct != lastEmitPercent) || state.downloadedBytes != lastDownloaded) {
+                        lastEmitTime = now
+                        lastDownloaded = state.downloadedBytes
+                        if (pct != null) lastEmitPercent = pct
+                        AccountSessionCoordinator.emitUpdateProgress(
+                            stage = "downloading",
+                            downloaded = state.downloadedBytes,
+                            total = total,
+                            percent = pct,
+                            message = AccountSessionLanguage.text("正在后台下载安装包（切出不中断）...", "Downloading installer in background…"),
+                        )
+                    }
+                    Thread.sleep(400L)
+                }
+            }
+        }
+        return null
+    }
+
+    private data class DmDownloadState(
+        val status: Int,
+        val downloadedBytes: Long,
+        val totalBytes: Long,
+        val localUri: String?,
+    )
+
+    private fun queryDownloadManagerState(dm: DownloadManager, downloadId: Long): DmDownloadState? {
+        return runCatching {
+            dm.query(DownloadManager.Query().setFilterById(downloadId))?.use { cursor ->
+                if (!cursor.moveToFirst()) return@use null
+                val statusIdx = cursor.getColumnIndex(DownloadManager.COLUMN_STATUS)
+                val dlIdx = cursor.getColumnIndex(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)
+                val totalIdx = cursor.getColumnIndex(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)
+                val uriIdx = cursor.getColumnIndex(DownloadManager.COLUMN_LOCAL_URI)
+                DmDownloadState(
+                    status = if (statusIdx >= 0) cursor.getInt(statusIdx) else DownloadManager.STATUS_FAILED,
+                    downloadedBytes = if (dlIdx >= 0) cursor.getLong(dlIdx).coerceAtLeast(0L) else 0L,
+                    totalBytes = if (totalIdx >= 0) cursor.getLong(totalIdx) else -1L,
+                    localUri = if (uriIdx >= 0) cursor.getString(uriIdx) else null,
+                )
+            }
+        }.getOrNull()
+    }
+
+    private fun resolveDownloadManagerLocalFile(localUri: String?): File? {
+        if (localUri.isNullOrBlank()) return null
+        val uri = runCatching { Uri.parse(localUri) }.getOrNull() ?: return null
+        if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+            return File(uri.path!!)
+        }
+        return null
+    }
+
+    private fun downloadApkWithHttpRangeResume(
+        url: String,
+        userAgent: String,
+        safeName: String,
+        expectedSha: String?,
+        updatesDir: File,
+        targetFile: File,
+    ): File {
+        val partFile = File(updatesDir, "$safeName.part")
+        val metaFile = File(updatesDir, "$safeName.part.meta")
+        val expectedMeta = "$url\n${expectedSha ?: ""}"
+        if (partFile.exists()) {
+            val savedMeta = runCatching { metaFile.readText(Charsets.UTF_8) }.getOrNull()
+            if (savedMeta != expectedMeta) {
+                runCatching { partFile.delete() }
+                runCatching { metaFile.delete() }
+            }
+        }
+        runCatching { metaFile.writeText(expectedMeta, Charsets.UTF_8) }
+
+        var lastError: Throwable? = null
+        val maxAttempts = 4
+        for (attempt in 1..maxAttempts) {
+            var conn: HttpURLConnection? = null
+            try {
+                var existingBytes = if (partFile.isFile) partFile.length() else 0L
+                AccountSessionCoordinator.emitUpdateProgress(
+                    stage = "downloading",
+                    downloaded = existingBytes,
+                    total = null,
+                    percent = if (existingBytes > 0L) null else 0,
+                    message = if (existingBytes > 0L) {
+                        AccountSessionLanguage.text("正在断点续传安装包...", "Resuming installer download…")
+                    } else {
+                        AccountSessionLanguage.text("正在连接下载服务器...", "Connecting to download server…")
+                    },
+                )
+                conn = openHttpConnection(
+                    rawUrl = url,
+                    userAgent = userAgent,
+                    accept = null,
+                    readTimeoutMs = 120_000,
+                    rangeStart = if (existingBytes > 0L) existingBytes else null,
+                )
+                val status = conn.responseCode
+                if (status == 416 && existingBytes > 0L) {
+                    // 文件可能已经完整下载，直接进入校验
+                    if (expectedSha == null || computeSha256Hex(partFile) == expectedSha) {
+                        break
+                    } else {
+                        runCatching { partFile.delete() }
+                        existingBytes = 0L
+                        continue
+                    }
+                }
+                if (status !in 200..299) {
+                    throw IllegalStateException(
+                        AccountSessionLanguage.text("下载更新包失败（HTTP $status）", "Failed to download update (HTTP $status)")
+                    )
+                }
+                val isResume = status == 206 && existingBytes > 0L
+                if (!isResume) {
+                    existingBytes = 0L
+                }
+                val contentLen = conn.contentLengthLong.takeIf { it > 0L }
+                val totalBytes = contentLen?.let { if (isResume) existingBytes + it else it }
+                var downloaded = existingBytes
+                var lastEmitTime = 0L
+                var lastEmitPercent = -1
+
+                conn.inputStream.use { input ->
+                    FileOutputStream(partFile, isResume).use { output ->
+                        val buf = ByteArray(16 * 1024)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            output.write(buf, 0, n)
+                            downloaded += n
+                            val pct = totalBytes?.let { ((downloaded * 100L) / it).toInt().coerceIn(0, 100) }
+                            val now = System.currentTimeMillis()
+                            if (now - lastEmitTime >= 150L || (pct != null && pct != lastEmitPercent)) {
+                                lastEmitTime = now
+                                if (pct != null) lastEmitPercent = pct
+                                AccountSessionCoordinator.emitUpdateProgress(
+                                    stage = "downloading",
+                                    downloaded = downloaded,
+                                    total = totalBytes,
+                                    percent = pct,
+                                    message = if (isResume) {
+                                        AccountSessionLanguage.text("正在断点续传安装包...", "Resuming installer download…")
+                                    } else {
+                                        AccountSessionLanguage.text("正在下载安装包...", "Downloading installer…")
+                                    },
+                                )
+                            }
+                        }
+                        output.fd.sync()
+                    }
+                }
+                lastError = null
+                break
+            } catch (t: Throwable) {
+                lastError = t
+                if (attempt < maxAttempts) {
+                    runCatching { Thread.sleep(1500L * attempt) }
+                }
             } finally {
                 conn?.disconnect()
             }
         }
+        if (lastError != null) {
+            // 保留 partFile 与 metaFile，方便下次切回前台或重试时无缝断点续传
+            throw lastError
+        }
+
+        val finalSize = partFile.length()
+        AccountSessionCoordinator.emitUpdateProgress(
+            stage = "verifying",
+            downloaded = finalSize,
+            total = finalSize,
+            percent = 100,
+            message = AccountSessionLanguage.text("正在校验安装包完整性...", "Verifying installer integrity…"),
+        )
+        val actualSha = computeSha256Hex(partFile)
+        if (expectedSha != null && actualSha != expectedSha) {
+            runCatching { partFile.delete() }
+            runCatching { metaFile.delete() }
+            throw IllegalStateException(AccountSessionLanguage.text("安装包 SHA-256 校验失败，请重试", "Installer SHA-256 verification failed. Please retry."))
+        }
+
+        if (targetFile.exists()) {
+            targetFile.delete()
+        }
+        if (!partFile.renameTo(targetFile)) {
+            FileInputStream(partFile).use { input ->
+                FileOutputStream(targetFile).use { output ->
+                    input.copyTo(output)
+                    output.fd.sync()
+                }
+            }
+            partFile.delete()
+        }
+        runCatching { metaFile.delete() }
+        updatesDir.listFiles()?.forEach { f ->
+            if (f.name != targetFile.name) {
+                f.delete()
+            }
+        }
+        return targetFile
     }
 
     private fun openHttpConnection(
@@ -1396,6 +1695,7 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
         userAgent: String,
         accept: String?,
         readTimeoutMs: Int,
+        rangeStart: Long? = null,
     ): HttpURLConnection {
         var currentUrl = URL(rawUrl)
         if (!currentUrl.protocol.equals("https", ignoreCase = true)) {
@@ -1411,6 +1711,9 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
                 }
                 if (!accept.isNullOrEmpty()) {
                     setRequestProperty("Accept", accept)
+                }
+                if (rangeStart != null && rangeStart > 0L) {
+                    setRequestProperty("Range", "bytes=$rangeStart-")
                 }
             }
             val code = conn.responseCode

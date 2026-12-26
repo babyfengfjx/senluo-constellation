@@ -4466,6 +4466,7 @@ const updateState: {
   checking: boolean;
   installing: boolean;
   autoDownloading: boolean;
+  interruptedAutoVersion: string | null;
   dismissedVersion: string | null;
   result: UpdateCheckResult | null;
   progress: UpdateProgressEvent | null;
@@ -4478,6 +4479,7 @@ const updateState: {
   checking: false,
   installing: false,
   autoDownloading: false,
+  interruptedAutoVersion: null,
   dismissedVersion: null,
   result: null,
   progress: null,
@@ -10789,6 +10791,17 @@ async function runCheckForUpdates(silent: boolean): Promise<void> {
 
 async function maybeAutoCheckForUpdates(): Promise<void> {
   if (updateState.checking || updateState.installing) return;
+  if (
+    snapshot?.platform === "android" &&
+    isAutoUpdateEnabled("android") &&
+    updateState.result?.hasUpdate &&
+    updateState.result.downloadUrl &&
+    updateState.interruptedAutoVersion === updateState.result.latestVersion
+  ) {
+    updateState.interruptedAutoVersion = null;
+    void runDownloadAndInstall({ auto: true });
+    return;
+  }
   const now = Date.now();
   if (updateState.lastCheckedAt === 0) {
     if (updateState.lastFailedAt === 0 || now - updateState.lastFailedAt >= 2 * 60 * 1000) {
@@ -10808,6 +10821,7 @@ async function runDownloadAndInstall(opts?: { auto?: boolean }): Promise<void> {
   const isAuto = Boolean(opts?.auto);
   updateState.installing = true;
   updateState.autoDownloading = isAuto;
+  updateState.interruptedAutoVersion = null;
   updateState.error = null;
   updateState.outcomeStatus = null;
   updateState.outcomeMessage = null;
@@ -10837,7 +10851,8 @@ async function runDownloadAndInstall(opts?: { auto?: boolean }): Promise<void> {
     updateState.error = errStr;
     logClientDiagnostic("WARN", "updater", `download/install failed v${res.latestVersion}: ${errStr.slice(0, 240)}`);
     if (isAuto) {
-      // 网络中断时允许下次重连或切回前台时自动重试
+      // 网络中断或后台中断时记录断点，切回前台或联网后自动断点续传
+      updateState.interruptedAutoVersion = res.latestVersion;
       setHandledAutoUpdateVersion("");
     }
   } finally {
@@ -18150,12 +18165,15 @@ function renderMobileAutoUpdateBanner(state: ManagerSnapshot): string {
       </div>
     `;
   }
+  const wasInterrupted = Boolean(updateState.error) || updateState.interruptedAutoVersion === res.latestVersion;
   const label = needsPerm
     ? t("v{0} 已下载 · 授权未知来源后点击安装", res.latestVersion)
     : launched
       ? t("新版本 v{0} 已就绪，点击覆盖安装", res.latestVersion)
-      : t("发现新版本 v{0}", res.latestVersion);
-  const actionLabel = needsPerm || launched ? t("立即安装") : t("立即更新");
+      : wasInterrupted
+        ? t("v{0} 下载已暂停（已保留进度）", res.latestVersion)
+        : t("发现新版本 v{0}", res.latestVersion);
+  const actionLabel = needsPerm || launched ? t("立即安装") : wasInterrupted ? t("继续下载") : t("立即更新");
   return `
     <div id="mobile-auto-update-banner" class="mobile-auto-update-banner" role="status" aria-live="polite">
       <div class="mobile-auto-update-row">

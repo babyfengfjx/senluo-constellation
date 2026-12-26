@@ -297,6 +297,53 @@ pub fn same_server_origin(a: &str, b: &str) -> bool {
     && ua.port_or_known_default() == ub.port_or_known_default()
 }
 
+const DEFAULT_MIGRATION_TARGET_SERVER_URL: &str = "https://sync.shengshi.pp.ua:8443";
+const LEGACY_OFFICIAL_SERVER_URLS: &[&str] = &[
+  "https://43.226.38.233:24452",
+  "http://43.226.38.233:24452",
+];
+
+pub fn is_legacy_official_server_url(raw: &str) -> bool {
+  LEGACY_OFFICIAL_SERVER_URLS
+    .iter()
+    .any(|legacy| same_server_origin(raw, legacy))
+}
+
+pub fn migrate_legacy_official_server_urls(store: &mut crate::storage::AccountsStoreFile) -> bool {
+  let target = official_server_url().unwrap_or_else(|| DEFAULT_MIGRATION_TARGET_SERVER_URL.to_string());
+  migrate_legacy_official_server_urls_to(store, &target)
+}
+
+fn migrate_legacy_official_server_urls_to(
+  store: &mut crate::storage::AccountsStoreFile,
+  official: &str,
+) -> bool {
+  let mut changed = false;
+  if !store.cloud_account.server_url.trim().is_empty()
+    && is_legacy_official_server_url(&store.cloud_account.server_url)
+    && !same_server_origin(&store.cloud_account.server_url, official)
+  {
+    store.cloud_account.server_url = official.to_string();
+    changed = true;
+  }
+  if store.settings.webdav.provider == CloudSyncProvider::SelfHosted
+    && !store.settings.webdav.url.trim().is_empty()
+    && is_legacy_official_server_url(&store.settings.webdav.url)
+    && !same_server_origin(&store.settings.webdav.url, official)
+  {
+    store.settings.webdav.url = official.to_string();
+    changed = true;
+  }
+  if changed {
+    crate::observability::log_event(
+      "INFO",
+      "cloud_sync",
+      "auto-migrated legacy sync server URL to new domain",
+    );
+  }
+  changed
+}
+
 pub fn normalize_self_hosted_url(raw_url: &str) -> Result<String, String> {
   let clean = normalize_http_sync_url(raw_url, "自建同步服务")?;
   let mut parsed = Url::parse(&clean).map_err(|_| "自建同步服务地址格式无效".to_string())?;
@@ -1780,6 +1827,35 @@ mod tests {
     let f2 = format_stable_device_id("mac", "ABC-123");
     assert_eq!(f1, f2);
     assert_eq!(f1.len(), 32);
+  }
+
+  #[test]
+  fn migrate_legacy_official_server_urls_rewrites_old_cn1_ip() {
+    let mut store = crate::storage::AccountsStoreFile::default();
+    store.cloud_account.server_url = "https://43.226.38.233:24452/".to_string();
+    store.settings.webdav.provider = CloudSyncProvider::SelfHosted;
+    store.settings.webdav.url = "https://43.226.38.233:24452".to_string();
+    assert!(migrate_legacy_official_server_urls_to(
+      &mut store,
+      "https://sync.shengshi.pp.ua:8443"
+    ));
+    assert_eq!(store.cloud_account.server_url, "https://sync.shengshi.pp.ua:8443");
+    assert_eq!(store.settings.webdav.url, "https://sync.shengshi.pp.ua:8443");
+    assert!(!migrate_legacy_official_server_urls_to(
+      &mut store,
+      "https://sync.shengshi.pp.ua:8443"
+    ));
+
+    // Custom self-hosted or WebDAV URLs must never be overwritten
+    store.cloud_account.server_url = "https://my-custom.example.com".to_string();
+    store.settings.webdav.provider = CloudSyncProvider::Webdav;
+    store.settings.webdav.url = "https://43.226.38.233:24452".to_string();
+    assert!(!migrate_legacy_official_server_urls_to(
+      &mut store,
+      "https://sync.shengshi.pp.ua:8443"
+    ));
+    assert_eq!(store.cloud_account.server_url, "https://my-custom.example.com");
+    assert_eq!(store.settings.webdav.url, "https://43.226.38.233:24452");
   }
 
 }
