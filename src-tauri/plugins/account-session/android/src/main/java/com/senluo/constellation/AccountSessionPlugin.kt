@@ -317,6 +317,7 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
 
     @Volatile
     private var backCallbackInstalled: Boolean = false
+    private var overlayHost: AccountWebOverlayHost? = null
     private var bypassCallbackRegistered: Boolean = false
     @Volatile
     private var lastBypassNetworkHandle: String = "0"
@@ -463,7 +464,7 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
         }
 
         override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-            runCatching { RecentAccountPages.discardAll() }
+            runCatching { AccountSessionCoordinator.discardAllHotPages() }
             if (!hostActivity.isFinishing && !hostActivity.isDestroyed) {
                 hostActivity.runOnUiThread {
                     if (!hostActivity.isFinishing && !hostActivity.isDestroyed) {
@@ -564,6 +565,12 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
                     }
                 )
             }
+            // 在主界面返回回调之后初始化叠加层宿主，保证其 OnBackPressedCallback 位于 LIFO 栈顶
+            runCatching {
+                if (overlayHost == null || overlayHost?.isHostActive != true) {
+                    overlayHost = AccountWebOverlayHost(compActivity)
+                }
+            }
         }
     }
 
@@ -576,16 +583,19 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun setUiTheme(invoke: Invoke) {
         val dark = invoke.parseArgs(UiThemeArgs::class.java).dark
-        activity.applicationContext
-            .getSharedPreferences("maam_ui_prefs", Context.MODE_PRIVATE)
-            .edit()
+        val prefs = activity.applicationContext.getSharedPreferences("maam_ui_prefs", Context.MODE_PRIVATE)
+        val hadPrev = prefs.contains("effective_dark")
+        val prevDark = prefs.getBoolean("effective_dark", dark)
+        prefs.edit()
             .putBoolean("effective_dark", dark)
             .apply()
         activity.runOnUiThread {
-            runCatching {
-                AppCompatDelegate.setDefaultNightMode(
-                    if (dark) AppCompatDelegate.MODE_NIGHT_YES else AppCompatDelegate.MODE_NIGHT_NO
-                )
+            if (!hadPrev || prevDark != dark) {
+                runCatching {
+                    AppCompatDelegate.setDefaultNightMode(
+                        if (dark) AppCompatDelegate.MODE_NIGHT_YES else AppCompatDelegate.MODE_NIGHT_NO
+                    )
+                }
             }
             runCatching {
                 val window = activity.window ?: return@runCatching
@@ -599,8 +609,11 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
                 }
             }
             runCatching {
-                RecentAccountPages.discardAll()
-                AccountSessionCoordinator.currentActiveActivity()?.applyWebViewDarkTheme(dark)
+                overlayHost?.applyWebViewDarkTheme(dark)
+                val activeHost = AccountSessionCoordinator.currentActiveHost()
+                if (activeHost != null && activeHost !== overlayHost) {
+                    activeHost.applyWebViewDarkTheme(dark)
+                }
             }
         }
         invoke.resolve(JSObject())
@@ -686,18 +699,35 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
                         desktopBridgeScript = args.desktopBridgeScript,
                     )
 
-                    val existing = AccountSessionCoordinator.beginSession(spec)
-                    if (!AccountSessionCoordinator.isCurrent(spec.switchSeq, spec.viewInstanceId)) {
-                        invoke.reject(AccountSessionLanguage.text("切换请求已过期", "Switch request expired"))
-                        return@runOnUiThread
-                    }
-                    if (existing != null && !existing.isFinishing && !existing.isDestroyed) {
-                        existing.bindSessionSpec(spec)
-                    } else {
-                        val intent = Intent(activity, AccountWebActivity::class.java).apply {
-                            addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    val compActivity = activity as? ComponentActivity
+                    if (compActivity != null && !compActivity.isFinishing && !compActivity.isDestroyed) {
+                        var host = overlayHost
+                        if (host == null || !host.isHostActive) {
+                            host = AccountWebOverlayHost(compActivity)
+                            overlayHost = host
+                        } else {
+                            AccountSessionCoordinator.attachHost(host)
                         }
-                        activity.startActivity(intent)
+                        AccountSessionCoordinator.beginSession(spec)
+                        if (!AccountSessionCoordinator.isCurrent(spec.switchSeq, spec.viewInstanceId)) {
+                            invoke.reject(AccountSessionLanguage.text("切换请求已过期", "Switch request expired"))
+                            return@runOnUiThread
+                        }
+                        host.bindSessionSpec(spec)
+                    } else {
+                        val existing = AccountSessionCoordinator.beginSession(spec)
+                        if (!AccountSessionCoordinator.isCurrent(spec.switchSeq, spec.viewInstanceId)) {
+                            invoke.reject(AccountSessionLanguage.text("切换请求已过期", "Switch request expired"))
+                            return@runOnUiThread
+                        }
+                        if (existing != null && existing.isHostActive) {
+                            existing.bindSessionSpec(spec)
+                        } else {
+                            val intent = Intent(activity, AccountWebActivity::class.java).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                            }
+                            activity.startActivity(intent)
+                        }
                     }
                     invoke.resolve(JSObject())
                 } catch (t: Throwable) {
@@ -747,18 +777,20 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
         activity.runOnUiThread {
             try {
                 if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
-                    RecentAccountPages.discardProfile(args.uuid)
+                    overlayHost?.discardProfile(args.uuid)
+                    AccountSessionCoordinator.discardProfile(args.uuid)
                     LegacyCookieVault.deleteProfile(activity, args.uuid)
                     invoke.resolve(JSObject())
                     return@runOnUiThread
                 }
                 if (AccountSessionCoordinator.isUuidActive(args.uuid)) {
                     runCatching {
-                        AccountSessionCoordinator.currentActiveActivity()
+                        AccountSessionCoordinator.currentActiveHost()
                             ?.closeAndFinishFromManager(keepPage = false)
                     }
                 }
-                RecentAccountPages.discardProfile(args.uuid)
+                overlayHost?.discardProfile(args.uuid)
+                AccountSessionCoordinator.discardProfile(args.uuid)
                 val store = ProfileStore.getInstance()
                 if (!store.allProfileNames.contains(args.uuid)) {
                     invoke.resolve(JSObject())
@@ -884,7 +916,8 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
                     invoke.reject(AccountSessionLanguage.text("未生成可写入 Android 容器的 Cookie，请检查格式", "No valid cookies found for Android profile. Check format."))
                     return@runOnUiThread
                 }
-                RecentAccountPages.discardProfile(args.uuid)
+                overlayHost?.discardProfile(args.uuid)
+                AccountSessionCoordinator.discardProfile(args.uuid)
                 if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
                     LegacyCookieVault.setCookies(activity, args.uuid, pairs, args.clearHosts.toList()) {
                         invoke.resolve(JSObject())

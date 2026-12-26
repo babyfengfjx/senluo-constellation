@@ -24,6 +24,17 @@ data class AndroidAccountSessionSpec(
     val desktopBridgeScript: String? = null,
 )
 
+interface AccountSessionHost {
+    val isHostActive: Boolean
+    fun bindSessionSpec(spec: AndroidAccountSessionSpec)
+    fun revealCommittedSession(switchSeq: Long, viewInstanceId: Long, title: String)
+    fun closeAndFinishFromManager(keepPage: Boolean = false)
+    fun evaluateMainWebViewJs(script: String)
+    fun applyWebViewDarkTheme(dark: Boolean)
+    fun discardProfile(uuid: String)
+    fun discardAllHotPages()
+}
+
 object AccountSessionCoordinator {
     private val lock = Any()
     private val localViewBump = AtomicLong(1_000_000L)
@@ -42,7 +53,7 @@ object AccountSessionCoordinator {
     private var latestSwitchSeq: Long = 0L
     private var activeSpec: AndroidAccountSessionSpec? = null
     private var committedSpec: AndroidAccountSessionSpec? = null
-    private var activityRef: WeakReference<AccountWebActivity>? = null
+    private var hostRef: WeakReference<AccountSessionHost>? = null
 
     private fun savePendingOAuthPrefs(context: Context, url: String?) {
         val prefs = context.applicationContext.getSharedPreferences(OAUTH_PREFS_NAME, Context.MODE_PRIVATE)
@@ -116,26 +127,30 @@ object AccountSessionCoordinator {
         }
     }
 
-    fun attachActivity(activity: AccountWebActivity) {
+    fun attachHost(host: AccountSessionHost) {
         synchronized(lock) {
-            activityRef = WeakReference(activity)
+            hostRef = WeakReference(host)
         }
     }
 
-    fun detachActivity(activity: AccountWebActivity) {
+    fun detachHost(host: AccountSessionHost) {
         synchronized(lock) {
-            if (activityRef?.get() === activity) {
-                activityRef = null
+            if (hostRef?.get() === host) {
+                hostRef = null
             }
         }
     }
 
-    fun beginSession(spec: AndroidAccountSessionSpec): AccountWebActivity? {
+    fun attachActivity(activity: AccountWebActivity) = attachHost(activity)
+
+    fun detachActivity(activity: AccountWebActivity) = detachHost(activity)
+
+    fun beginSession(spec: AndroidAccountSessionSpec): AccountSessionHost? {
         synchronized(lock) {
             if (spec.switchSeq < latestSwitchSeq) return null
             latestSwitchSeq = spec.switchSeq
             activeSpec = spec
-            return activityRef?.get()
+            return hostRef?.get()?.takeIf { it.isHostActive }
         }
     }
 
@@ -145,20 +160,34 @@ object AccountSessionCoordinator {
         }
     }
 
-    fun currentActiveActivity(): AccountWebActivity? {
+    fun currentActiveHost(): AccountSessionHost? {
         synchronized(lock) {
-            return activityRef?.get()
+            return hostRef?.get()?.takeIf { it.isHostActive }
         }
     }
 
-    fun currentActivityIfMatching(switchSeq: Long): AccountWebActivity? {
+    fun currentActiveActivity(): AccountSessionHost? = currentActiveHost()
+
+    fun currentHostIfMatching(switchSeq: Long): AccountSessionHost? {
         synchronized(lock) {
             val cur = activeSpec
             if (cur == null || latestSwitchSeq != switchSeq || cur.switchSeq != switchSeq) {
                 return null
             }
-            return activityRef?.get()
+            return hostRef?.get()?.takeIf { it.isHostActive }
         }
+    }
+
+    fun currentActivityIfMatching(switchSeq: Long): AccountSessionHost? = currentHostIfMatching(switchSeq)
+
+    fun discardProfile(uuid: String) {
+        currentActiveHost()?.discardProfile(uuid)
+        RecentAccountPages.discardProfile(uuid)
+    }
+
+    fun discardAllHotPages() {
+        currentActiveHost()?.discardAllHotPages()
+        RecentAccountPages.discardAll()
     }
 
     fun recoverSpecOnActivityRecreate(): AndroidAccountSessionSpec? {
@@ -188,7 +217,7 @@ object AccountSessionCoordinator {
     }
 
     fun markCommittedAndReveal(switchSeq: Long, title: String) {
-        val targetActivity: AccountWebActivity?
+        val targetHost: AccountSessionHost?
         val specSnapshot: AndroidAccountSessionSpec?
         synchronized(lock) {
             val cur = activeSpec
@@ -197,10 +226,10 @@ object AccountSessionCoordinator {
             }
             committedSpec = cur
             specSnapshot = cur
-            targetActivity = activityRef?.get()
+            targetHost = hostRef?.get()?.takeIf { it.isHostActive }
         }
         if (specSnapshot != null) {
-            targetActivity?.revealCommittedSession(
+            targetHost?.revealCommittedSession(
                 specSnapshot.switchSeq,
                 specSnapshot.viewInstanceId,
                 title,
@@ -208,12 +237,12 @@ object AccountSessionCoordinator {
         }
     }
 
-    fun invalidateAndClose(nextSeq: Long): AccountWebActivity? {
+    fun invalidateAndClose(nextSeq: Long): AccountSessionHost? {
         synchronized(lock) {
             if (nextSeq < latestSwitchSeq) return null
             latestSwitchSeq = nextSeq
             activeSpec = null
-            return activityRef?.get()
+            return hostRef?.get()?.takeIf { it.isHostActive }
         }
     }
 

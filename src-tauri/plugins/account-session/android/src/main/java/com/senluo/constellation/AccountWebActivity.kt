@@ -81,7 +81,20 @@ import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
 
-class AccountWebActivity : AppCompatActivity() {
+class AccountWebActivity : AppCompatActivity(), AccountSessionHost {
+
+    override val isHostActive: Boolean
+        get() = !isFinishing && !isDestroyed
+
+    override fun discardProfile(uuid: String) {
+        if (currentSpec?.uuid == uuid) {
+            closeAndFinishFromManager(keepPage = false)
+        }
+    }
+
+    override fun discardAllHotPages() {
+        RecentAccountPages.discardAll()
+    }
 
     private lateinit var headerTitleView: TextView
     private lateinit var backBtn: Button
@@ -198,9 +211,9 @@ class AccountWebActivity : AppCompatActivity() {
     }
 
     companion object {
-        private var proxyOwner: java.lang.ref.WeakReference<AccountWebActivity>? = null
+        internal var proxyOwner: java.lang.ref.WeakReference<Any>? = null
 
-        private const val QUOTA_HOOK_INIT_SCRIPT = """
+        internal const val QUOTA_HOOK_INIT_SCRIPT = """
             (() => {
               try {
                 if (location.protocol !== 'https:') return;
@@ -558,9 +571,9 @@ class AccountWebActivity : AppCompatActivity() {
             })();
         """
 
-        private const val ANDROID_DOWNLOAD_BRIDGE_NAME = "__maamAndroidDownload"
-        private const val MAX_BLOB_DOWNLOAD_BYTES = 256L * 1024L * 1024L
-        private const val BLOB_DOWNLOAD_INIT_SCRIPT = """
+        internal const val ANDROID_DOWNLOAD_BRIDGE_NAME = "__maamAndroidDownload"
+        internal const val MAX_BLOB_DOWNLOAD_BYTES = 256L * 1024L * 1024L
+        internal const val BLOB_DOWNLOAD_INIT_SCRIPT = """
             (() => {
               try {
                 if (window.__maamBlobDownloads) return;
@@ -686,7 +699,7 @@ class AccountWebActivity : AppCompatActivity() {
             })();
         """
 
-        private val DOWNLOAD_HINT_EXTENSIONS = setOf(
+        internal val DOWNLOAD_HINT_EXTENSIONS = setOf(
             "pdf", "zip", "rar", "7z", "tar", "gz", "tgz",
             "png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico",
             "mp4", "mov", "webm", "mkv", "avi", "mp3", "wav", "m4a", "ogg", "flac",
@@ -694,13 +707,13 @@ class AccountWebActivity : AppCompatActivity() {
             "doc", "docx", "xls", "xlsx", "ppt", "pptx", "apk",
         )
 
-        private fun sanitizeAndroidUserAgent(raw: String): String {
+        internal fun sanitizeAndroidUserAgent(raw: String): String {
             return raw
                 .replace("; wv)", ")")
                 .replace(Regex("""Version/\d+(?:\.\d+)*\s+"""), "")
         }
 
-        private fun parseContentDispositionFilename(header: String?): String? {
+        internal fun parseContentDispositionFilename(header: String?): String? {
             if (header.isNullOrBlank()) return null
             val extMatch = Regex("""filename\*\s*=\s*(?:UTF-8|utf-8)''([^;\r\n]+)""").find(header)
             if (extMatch != null) {
@@ -714,7 +727,7 @@ class AccountWebActivity : AppCompatActivity() {
             return raw?.trim('"', '\'')?.takeIf { it.isNotEmpty() }
         }
 
-        private fun sanitizeDownloadFilename(rawName: String?, mimeType: String?): String {
+        internal fun sanitizeDownloadFilename(rawName: String?, mimeType: String?): String {
             val cleaned = (rawName ?: "")
                 .substringAfterLast('/')
                 .substringAfterLast('\\')
@@ -734,7 +747,7 @@ class AccountWebActivity : AppCompatActivity() {
             return base
         }
 
-        private fun resolveMimeType(filename: String, declaredMime: String?): String {
+        internal fun resolveMimeType(filename: String, declaredMime: String?): String {
             val trimmed = declaredMime?.substringBefore(';')?.trim()?.lowercase().orEmpty()
             if (trimmed.isNotEmpty() && trimmed != "application/octet-stream") {
                 return trimmed
@@ -746,7 +759,7 @@ class AccountWebActivity : AppCompatActivity() {
             return trimmed.ifEmpty { "application/octet-stream" }
         }
 
-        private fun shouldInterceptUrlAsDownload(uri: Uri?, checkExtension: Boolean): Boolean {
+        internal fun shouldInterceptUrlAsDownload(uri: Uri?, checkExtension: Boolean): Boolean {
             if (uri == null) return false
             val scheme = uri.scheme?.lowercase().orEmpty()
             if (scheme == "data") return true
@@ -781,7 +794,7 @@ class AccountWebActivity : AppCompatActivity() {
             return false
         }
 
-        private fun isSameSiteOrAllowedHost(initialHost: String?, targetHost: String?, allowedHosts: List<String>): Boolean {
+        internal fun isSameSiteOrAllowedHost(initialHost: String?, targetHost: String?, allowedHosts: List<String>): Boolean {
             if (initialHost.isNullOrBlank() || targetHost.isNullOrBlank()) return false
             val a = initialHost.lowercase()
             val b = targetHost.lowercase()
@@ -796,7 +809,7 @@ class AccountWebActivity : AppCompatActivity() {
             return false
         }
 
-        private const val IDENTITY_PROBE_SCRIPT = QUOTA_HOOK_INIT_SCRIPT + BLOB_DOWNLOAD_INIT_SCRIPT + """
+        internal const val IDENTITY_PROBE_SCRIPT = QUOTA_HOOK_INIT_SCRIPT + BLOB_DOWNLOAD_INIT_SCRIPT + """
             (() => {
               try {
                 if (!window.__maamHooked) {
@@ -1244,6 +1257,52 @@ class AccountWebActivity : AppCompatActivity() {
               }
             })()
         """
+        internal fun buildDarkModeInitScriptStatic(dark: Boolean): String {
+            val flag = if (dark) "true" else "false"
+            return """
+                (() => {
+                  try {
+                    if (window !== window.top) return;
+                    window.__maamAppDark = $flag;
+                    if (!window.__maamMatchMediaPatched && typeof window.matchMedia === 'function') {
+                      window.__maamMatchMediaPatched = true;
+                      const origMatchMedia = window.matchMedia.bind(window);
+                      window.matchMedia = function(query) {
+                        const q = String(query || '').trim().toLowerCase();
+                        const isDarkQ = /^\(\s*prefers-color-scheme\s*:\s*dark\s*\)$/.test(q);
+                        const isLightQ = /^\(\s*prefers-color-scheme\s*:\s*light\s*\)$/.test(q);
+                        if (!isDarkQ && !isLightQ) return origMatchMedia(query);
+                        const base = origMatchMedia(query);
+                        return {
+                          media: base.media,
+                          get matches() { return isDarkQ ? Boolean(window.__maamAppDark) : !Boolean(window.__maamAppDark); },
+                          onchange: null,
+                          addListener(fn) { try { base.addListener(fn); } catch (_) {} },
+                          removeListener(fn) { try { base.removeListener(fn); } catch (_) {} },
+                          addEventListener(t, fn, o) { try { base.addEventListener(t, fn, o); } catch (_) {} },
+                          removeEventListener(t, fn, o) { try { base.removeEventListener(t, fn, o); } catch (_) {} },
+                          dispatchEvent(ev) { try { return base.dispatchEvent(ev); } catch (_) { return false; } },
+                        };
+                      };
+                    }
+                    const syncSiteTheme = () => {
+                      const host = (location.hostname || '').toLowerCase();
+                      const root = document.documentElement;
+                      if (!root) return;
+                      if (host === 'muse.ai' || host.endsWith('.muse.ai')) {
+                        root.classList.remove($flag ? 'light' : 'dark');
+                        root.classList.add($flag ? 'dark' : 'light');
+                        root.style.colorScheme = $flag ? 'dark' : 'light';
+                      }
+                    };
+                    syncSiteTheme();
+                    if (document.readyState === 'loading') {
+                      document.addEventListener('DOMContentLoaded', syncSiteTheme, { once: true });
+                    }
+                  } catch (_) {}
+                })();
+            """.trimIndent()
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -1845,7 +1904,7 @@ class AccountWebActivity : AppCompatActivity() {
     }
 
     @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
-    fun bindSessionSpec(spec: AndroidAccountSessionSpec) {
+    override fun bindSessionSpec(spec: AndroidAccountSessionSpec) {
         val hasMultiProfile = supportsMultiProfile()
         val canPark = supportsPageParking()
         releaseSessionViews(keepPage = canPark)
@@ -2355,7 +2414,7 @@ class AccountWebActivity : AppCompatActivity() {
         return true
     }
 
-    fun revealCommittedSession(switchSeq: Long, viewInstanceId: Long, title: String) {
+    override fun revealCommittedSession(switchSeq: Long, viewInstanceId: Long, title: String) {
         val spec = currentSpec ?: return
         if (spec.switchSeq != switchSeq || spec.viewInstanceId != viewInstanceId) {
             return
@@ -2489,7 +2548,7 @@ class AccountWebActivity : AppCompatActivity() {
         }
     }
 
-    fun closeAndFinishFromManager(keepPage: Boolean = false) {
+    override fun closeAndFinishFromManager(keepPage: Boolean) {
         closingFromManager = true
         releaseSessionViews(keepPage)
         clearAndroidProxyOverride()
@@ -2608,7 +2667,7 @@ class AccountWebActivity : AppCompatActivity() {
         }
     }
 
-    fun applyWebViewDarkTheme(dark: Boolean) {
+    override fun applyWebViewDarkTheme(dark: Boolean) {
         runOnUiThread {
             runCatching {
                 delegate.localNightMode = if (dark) {
@@ -3465,7 +3524,7 @@ class AccountWebActivity : AppCompatActivity() {
         }
     }
 
-    fun evaluateMainWebViewJs(script: String) {
+    override fun evaluateMainWebViewJs(script: String) {
         val wv = mainWebView ?: return
         wv.evaluateJavascript(script, null)
     }
@@ -3642,9 +3701,17 @@ class AccountWebActivity : AppCompatActivity() {
         autoHide: Boolean,
     ) {
         cancelDownloadBannerTimer()
+        val dark = isDarkUi()
         downloadBannerText.text = text
         downloadBannerText.setTextColor(
-            Color.parseColor(if (isError) "#B91C1C" else "#111827")
+            Color.parseColor(
+                when {
+                    isError && dark -> "#FCA5A5"
+                    isError -> "#B91C1C"
+                    dark -> "#F1F5F9"
+                    else -> "#111827"
+                }
+            )
         )
         downloadOpenBtn.visibility = if (canOpen) View.VISIBLE else View.GONE
         downloadDirBtn.visibility = if (showDir) View.VISIBLE else View.GONE
