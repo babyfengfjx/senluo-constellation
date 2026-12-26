@@ -577,6 +577,24 @@ impl SessionManager {
     Some(canon_cand)
   }
 
+  fn looks_like_html_webpage(mime: Option<&str>, bytes: &[u8]) -> bool {
+    if let Some(m) = mime.map(str::trim).filter(|s| !s.is_empty()) {
+      let low = m.to_ascii_lowercase();
+      if low.starts_with("text/html") || low.starts_with("application/xhtml+xml") {
+        return true;
+      }
+    }
+    let slice = if bytes.len() > 512 { &bytes[..512] } else { bytes };
+    let without_bom = slice.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(slice);
+    let head = String::from_utf8_lossy(without_bom);
+    let trimmed = head.trim_start().to_ascii_lowercase();
+    trimmed.starts_with("<!doctype html")
+      || trimmed.starts_with("<html")
+      || trimmed.starts_with("<head")
+      || (trimmed.starts_with("<!--")
+        && (trimmed.contains("<!doctype html") || trimmed.contains("<html")))
+  }
+
   pub(super) async fn cache_group_media_attachments(
     app_data_dir: &Path,
     provider_id: &ProviderId,
@@ -611,6 +629,8 @@ impl SessionManager {
       let trimmed_url = item.url.trim().to_string();
       let mut fetched_mime = item.mime_type.clone();
       let mut bytes_opt: Option<Vec<u8>> = None;
+      let mut fetched_via_http = false;
+      let mut has_attachment_disposition = false;
 
       if let Some(raw_tmp) = trimmed_url.strip_prefix("muse-temp://") {
         if !provider_id.is_muse() {
@@ -680,6 +700,7 @@ impl SessionManager {
         )
         .await
       {
+        fetched_via_http = true;
         if let Some(content_type) = response
           .headers()
           .get(reqwest::header::CONTENT_TYPE)
@@ -689,13 +710,17 @@ impl SessionManager {
         {
           fetched_mime = Some(content_type);
         }
-        if item.name.is_none() {
-          if let Some(disposition) = response
-            .headers()
-            .get(reqwest::header::CONTENT_DISPOSITION)
-            .and_then(|value| value.to_str().ok())
-          {
-            if let Some(index) = disposition.to_ascii_lowercase().find("filename=") {
+        if let Some(disposition) = response
+          .headers()
+          .get(reqwest::header::CONTENT_DISPOSITION)
+          .and_then(|value| value.to_str().ok())
+        {
+          let disp_low = disposition.to_ascii_lowercase();
+          if disp_low.contains("attachment") {
+            has_attachment_disposition = true;
+          }
+          if item.name.is_none() {
+            if let Some(index) = disp_low.find("filename=") {
               let name = disposition[index + 9..]
                 .split(';')
                 .next()
@@ -721,6 +746,13 @@ impl SessionManager {
       }
 
       if let Some(bytes) = bytes_opt {
+        // 丢弃普通网页 HTML（如联网搜索引用链接、跳转登录页/404页），避免在群聊消息下渲染出一堆 <!DOCTYPE html> 附件卡片
+        if fetched_via_http
+          && !has_attachment_disposition
+          && Self::looks_like_html_webpage(fetched_mime.as_deref(), &bytes)
+        {
+          continue;
+        }
         let missing_or_generic_mime = fetched_mime
           .as_deref()
           .map(str::trim)

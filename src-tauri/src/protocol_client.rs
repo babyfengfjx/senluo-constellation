@@ -284,9 +284,22 @@ pub fn build_protocol_http_client(
 }
 
 fn extract_url_path_lower(url: &str) -> String {
+  if let Ok(parsed) = url::Url::parse(url.trim()) {
+    return parsed.path().trim().to_ascii_lowercase();
+  }
   let no_frag = url.split('#').next().unwrap_or(url);
   let no_query = no_frag.split('?').next().unwrap_or(no_frag);
-  no_query.trim().to_ascii_lowercase()
+  let trimmed = no_query.trim();
+  if let Some(after_scheme) = trimmed
+    .strip_prefix("https://")
+    .or_else(|| trimmed.strip_prefix("http://"))
+  {
+    if let Some(slash) = after_scheme.find('/') {
+      return after_scheme[slash..].to_ascii_lowercase();
+    }
+    return String::new();
+  }
+  trimmed.to_ascii_lowercase()
 }
 
 fn has_any_ext(s: &str, exts: &[&str]) -> bool {
@@ -303,6 +316,16 @@ const DOC_EXTS: &[&str] = &[
   ".txt", ".md", ".markdown", ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".csv",
   ".tsv", ".json", ".xml", ".yaml", ".yml", ".log", ".html", ".htm", ".py", ".rs", ".ts", ".js",
   ".tsx", ".jsx", ".css", ".sql", ".sh", ".toml", ".ini", ".conf", ".rtf",
+];
+// 网页搜索引用（如新闻/文章 .html/.htm）不应被误判为可下载附件
+const LINK_DOC_EXTS: &[&str] = &[
+  ".txt", ".md", ".markdown", ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".csv",
+  ".tsv", ".json", ".xml", ".yaml", ".yml", ".log", ".py", ".rs", ".ts", ".js", ".tsx", ".jsx",
+  ".css", ".sql", ".sh", ".toml", ".ini", ".conf", ".rtf",
+];
+const LINK_NAME_DOC_EXTS: &[&str] = &[
+  ".txt", ".md", ".markdown", ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".csv",
+  ".tsv", ".json", ".xml", ".yaml", ".yml", ".log", ".rtf",
 ];
 const ARCHIVE_EXTS: &[&str] = &[
   ".zip", ".tar", ".gz", ".tgz", ".7z", ".rar", ".dmg", ".exe", ".apk", ".ipa",
@@ -432,19 +455,29 @@ pub fn is_text_previewable(mime: Option<&str>, name: Option<&str>, url: &str) ->
 
 fn looks_like_link_media_url(url: &str, name: &str) -> bool {
   let path_low = extract_url_path_lower(url);
+  if path_low.ends_with(".html") || path_low.ends_with(".htm") || path_low.ends_with(".shtml") {
+    return false;
+  }
   let name_low = name.trim().to_ascii_lowercase();
   let url_low = url.trim().to_ascii_lowercase();
   if has_any_ext(&path_low, IMAGE_EXTS)
     || has_any_ext(&path_low, VIDEO_EXTS)
     || has_any_ext(&path_low, AUDIO_EXTS)
-    || has_any_ext(&path_low, DOC_EXTS)
+    || has_any_ext(&path_low, LINK_DOC_EXTS)
     || has_any_ext(&path_low, ARCHIVE_EXTS)
-    || has_any_ext(&name_low, IMAGE_EXTS)
-    || has_any_ext(&name_low, VIDEO_EXTS)
-    || has_any_ext(&name_low, AUDIO_EXTS)
-    || has_any_ext(&name_low, DOC_EXTS)
-    || has_any_ext(&name_low, ARCHIVE_EXTS)
   {
+    return true;
+  }
+  let name_is_filename_like = !name_low.is_empty()
+    && name_low.len() <= 120
+    && !name_low.contains('\n')
+    && !name_low.contains('/')
+    && (has_any_ext(&name_low, IMAGE_EXTS)
+      || has_any_ext(&name_low, VIDEO_EXTS)
+      || has_any_ext(&name_low, AUDIO_EXTS)
+      || has_any_ext(&name_low, LINK_NAME_DOC_EXTS)
+      || has_any_ext(&name_low, ARCHIVE_EXTS));
+  if name_is_filename_like && path_low.len() > 1 {
     return true;
   }
   url_low.contains("/download")
@@ -909,7 +942,7 @@ mod tests {
 
   #[test]
   fn extract_markdown_media_deduplicates_and_classifies() {
-    let md = "看图 ![img](https://cdn.example.com/a.png) 和 ![vid](https://cdn.example.com/b.mp4) 以及文档 [report.txt](https://cdn.example.com/report.txt) [总结.pdf](https://cdn.example.com/download?id=9) 普通链接 [官网](https://example.com/home) 以及重复 ![dup](https://cdn.example.com/a.png)";
+    let md = "看图 ![img](https://cdn.example.com/a.png) 和 ![vid](https://cdn.example.com/b.mp4) 以及文档 [report.txt](https://cdn.example.com/report.txt) [总结.pdf](https://cdn.example.com/download?id=9) 普通链接 [官网](https://example.com/home) 新闻引用 [今日新闻](https://news.example.com/article/12345.html) 技术栈 [Next.js](https://nextjs.org) 域名后缀 [站点](https://demo.sh) 以及重复 ![dup](https://cdn.example.com/a.png)";
     let list = extract_markdown_media(md);
     assert_eq!(list.len(), 4);
     assert_eq!(list[0].kind, "image");

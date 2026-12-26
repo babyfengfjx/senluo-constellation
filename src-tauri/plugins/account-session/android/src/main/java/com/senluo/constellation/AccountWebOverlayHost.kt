@@ -867,7 +867,9 @@ class AccountWebOverlayHost(
     private fun triggerImmersiveRefresh() {
         val target = mainWebView
         if (target != null) {
-            if (target.url.isNullOrBlank()) {
+            val failed = mainLoadFailedByView[target] == true
+            if (failed || target.url.isNullOrBlank()) {
+                mainLoadFailedByView[target] = false
                 currentSpec?.let { target.loadUrl(it.entryUrl) }
             } else {
                 target.reload()
@@ -882,6 +884,7 @@ class AccountWebOverlayHost(
     }
 
     private fun isHotEntryReusable(entry: HotPageEntry, spec: AndroidAccountSessionSpec): Boolean {
+        if (mainLoadFailedByView[entry.view] == true) return false
         if (entry.committedAuthority == null) return false
         val cleanedProxy = spec.proxyUrl?.trim()?.trimEnd('/').orEmpty()
         if (entry.proxyUrl != cleanedProxy) return false

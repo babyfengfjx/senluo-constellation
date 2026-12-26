@@ -5212,11 +5212,13 @@ pub(super) fn build_group_poll_js(adapter: &SiteAdapterConfig, job_id: &str) -> 
             if (el.closest && el.closest('nav, aside, header, footer')) return true;
             return false;
           };
-          const extMediaRe = /\.(png|jpe?g|webp|gif|bmp|svg|avif|mp4|webm|mov|m4v|mp3|wav|ogg|m4a|txt|md|markdown|pdf|docx?|xlsx?|pptx?|csv|tsv|json|xml|ya?ml|log|html?|py|rs|tsx?|jsx?|sql|sh|zip|tar|gz|7z|rar)(?:[?#]|$)/i;
-          const docExtRe = /\.(txt|md|markdown|pdf|docx?|xlsx?|pptx?|csv|tsv|json|xml|ya?ml|log|html?|py|rs|tsx?|jsx?|sql|sh)$/i;
-          const imgExtRe = /\.(png|jpe?g|webp|gif|bmp|svg|avif)(?:[?#]|$)/i;
-          const vidExtRe = /\.(mp4|webm|mov|m4v)(?:[?#]|$)/i;
-          const audExtRe = /\.(mp3|wav|ogg|m4a)(?:[?#]|$)/i;
+          const extMediaRe = /\.(png|jpe?g|webp|gif|bmp|svg|avif|mp4|webm|mov|m4v|mp3|wav|ogg|m4a|txt|md|markdown|pdf|docx?|xlsx?|pptx?|csv|tsv|json|xml|ya?ml|log|py|rs|tsx?|jsx?|sql|sh|zip|tar|gz|7z|rar)$/i;
+          const docExtRe = /\.(txt|md|markdown|pdf|docx?|xlsx?|pptx?|csv|tsv|json|xml|ya?ml|log|py|rs|tsx?|jsx?|sql|sh)$/i;
+          const imgExtRe = /\.(png|jpe?g|webp|gif|bmp|svg|avif)$/i;
+          const vidExtRe = /\.(mp4|webm|mov|m4v)$/i;
+          const audExtRe = /\.(mp3|wav|ogg|m4a)$/i;
+          const htmlPageExtRe = /\.(s?html?|php|asp|aspx|jsp)$/i;
+          const safeFileNameExtRe = /^[^/\s\\]{1,120}\.(png|jpe?g|webp|gif|bmp|svg|avif|mp4|webm|mov|m4v|mp3|wav|ogg|m4a|txt|md|markdown|pdf|docx?|xlsx?|pptx?|csv|tsv|json|xml|ya?ml|log|zip|tar|gz|7z|rar)$/i;
           const pushItem = (kind, url, mimeType, name) => {
             if (!url || seen.has(url) || items.length >= 12) return;
             if (!/^(?:https?:|data:|blob:)/i.test(url)) return;
@@ -5269,19 +5271,34 @@ pub(super) fn build_group_poll_js(adapter: &SiteAdapterConfig, job_id: &str) -> 
               if (skipMediaEl(a) || !isAfterRef(a)) continue;
               const href = (a.href || '').trim();
               if (!href || href.startsWith('blob:') || !/^https?:/i.test(href)) continue;
+              const hasDownloadAttr = a.hasAttribute('download');
               const dlName = (a.getAttribute('download') || '').trim();
+              // 跳过联网搜索引用/参考来源卡片，避免把普通新闻网页当成附件抓下来
+              if (!hasDownloadAttr && a.closest && a.closest('sup, [class*="citation" i], [class*="reference" i], [class*="search-result" i], [class*="search_result" i], [class*="source-card" i], [class*="source_card" i], [class*="ref-item" i], [class*="foot-note" i], [class*="footnote" i]')) {
+                continue;
+              }
+              let pathname = '';
+              try {
+                pathname = decodeURIComponent(new URL(href).pathname || '');
+              } catch (_) {
+                pathname = href.split(/[?#]/)[0].replace(/^https?:\/\/[^/]+/i, '');
+              }
+              if (!hasDownloadAttr && htmlPageExtRe.test(pathname)) continue;
               const linkTxt = (a.innerText || '').trim();
               const label = dlName || linkTxt || '';
-              const isDlUrl = /\/download|attachment|download=1|download=true/i.test(href);
-              if (!dlName && !extMediaRe.test(href) && !extMediaRe.test(label) && !isDlUrl) continue;
-              const probe = (href + ' ' + label).toLowerCase();
-              const kind = vidExtRe.test(probe)
+              const isDlUrl = /(?:\/download(?:\/|$|\?)|[?&](?:response-)?content-disposition=attachment|[?&]download=(?:1|true)(?:&|$))/i.test(href);
+              const pathHasExt = extMediaRe.test(pathname);
+              const labelLooksLikeFile = safeFileNameExtRe.test(label);
+              if (!hasDownloadAttr && !pathHasExt && !isDlUrl && !(labelLooksLikeFile && pathname.length > 1)) continue;
+              const probePath = pathname.toLowerCase();
+              const probeName = label.toLowerCase();
+              const kind = (vidExtRe.test(probePath) || vidExtRe.test(probeName))
                 ? 'video'
-                : audExtRe.test(probe)
+                : (audExtRe.test(probePath) || audExtRe.test(probeName))
                   ? 'audio'
-                  : imgExtRe.test(probe)
+                  : (imgExtRe.test(probePath) || imgExtRe.test(probeName))
                     ? 'image'
-                    : docExtRe.test(probe)
+                    : (docExtRe.test(probePath) || docExtRe.test(probeName))
                       ? 'document'
                       : 'file';
               pushItem(kind, href, null, label ? label.slice(0, 120) : null);

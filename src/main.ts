@@ -1507,10 +1507,18 @@ function formatFileBytes(bytes?: number | null): string {
 }
 
 function mediaFileExtBadge(item: { name?: string | null; url: string; mimeType?: string | null; kind: string }): string {
-  const raw = (item.name || item.url.split("?")[0] || "").trim();
-  const dot = raw.lastIndexOf(".");
-  if (dot >= 0 && dot < raw.length - 1 && raw.length - dot <= 10) {
-    return raw.slice(dot + 1).toUpperCase();
+  const candidates = [
+    (item.name || "").trim(),
+    (item.url.split(/[?#]/)[0] || "").split("/").pop()?.trim() || "",
+  ];
+  for (const raw of candidates) {
+    const dot = raw.lastIndexOf(".");
+    if (dot > 0 && dot < raw.length - 1) {
+      const ext = raw.slice(dot + 1);
+      if (/^[a-z0-9]{1,6}$/i.test(ext)) {
+        return ext.toUpperCase();
+      }
+    }
   }
   const mime = (item.mimeType || "").toLowerCase();
   if (mime.includes("pdf")) return "PDF";
@@ -1858,7 +1866,21 @@ function renderMessageMediaHtml(
     isSafeExternalHttpUrl(raw) || raw.trim().toLowerCase().startsWith("data:");
   const imgSaveLabel = isMobile ? tHtml("保存到相册") : tHtml("保存");
   const videoSaveLabel = isMobile ? tHtml("保存到相册") : tHtml("保存到下载");
-  const cards = mediaItems
+  const visibleItems = mediaItems.filter((m) => {
+    if (
+      m.kind !== "image" &&
+      m.kind !== "video" &&
+      m.kind !== "audio" &&
+      !m.name?.trim() &&
+      m.textPreview &&
+      /^\s*(?:<!doctype\s+html|<html[\s>])/i.test(m.textPreview)
+    ) {
+      return false;
+    }
+    return true;
+  });
+  if (visibleItems.length === 0) return "";
+  const cards = visibleItems
     .map((m) => {
       const displayName = m.name?.trim() || t("附件");
       const safeName = escapeHtml(displayName);
