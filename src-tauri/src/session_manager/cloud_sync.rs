@@ -1618,7 +1618,7 @@ impl SessionManager {
               s.shared_ip_warning_enabled = v;
             }
             if let Some(v) = prefs.max_warm_desktop_views {
-              s.max_warm_desktop_views = v.clamp(1, 12);
+              s.max_warm_desktop_views = crate::storage::normalize_max_warm_desktop_views(v);
             }
             if let Some(v) = prefs.idle_reclaim_mins {
               s.idle_reclaim_mins = crate::storage::normalize_idle_reclaim_mins(v);
@@ -3036,7 +3036,7 @@ impl SessionManager {
     let mgr = Arc::clone(self);
     let app_handle = app.clone();
     tauri::async_runtime::spawn(async move {
-      tokio::time::sleep(tokio::time::Duration::from_secs(3)).await;
+      tokio::time::sleep(tokio::time::Duration::from_millis(1500)).await;
       if mgr.auth_sync_push_seq.load(Ordering::SeqCst) != seq {
         return;
       }
@@ -3292,7 +3292,7 @@ impl SessionManager {
         CloudAutoPushTrigger::Dirty => {
           if st
             .last_push_at
-            .is_some_and(|t| now.duration_since(t) < std::time::Duration::from_secs(45))
+            .is_some_and(|t| now.duration_since(t) < std::time::Duration::from_secs(6))
           {
             return CloudAutoPushOutcome::Skipped;
           }
@@ -3300,7 +3300,7 @@ impl SessionManager {
         CloudAutoPushTrigger::Immediate => {
           if st
             .last_push_at
-            .is_some_and(|t| now.duration_since(t) < std::time::Duration::from_secs(5))
+            .is_some_and(|t| now.duration_since(t) < std::time::Duration::from_secs(2))
           {
             return CloudAutoPushOutcome::Skipped;
           }
@@ -3310,7 +3310,7 @@ impl SessionManager {
     }
 
     if trigger == CloudAutoPushTrigger::Dirty {
-      tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+      tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     }
 
     let Ok(_guard) = self.webdav_sync_lock.try_lock() else {

@@ -3992,6 +3992,16 @@ async fn window_control(
           win.maximize().map_err(|e| format!("最大化失败: {e}"))?;
         }
       }
+      "enter_fullscreen" => {
+        win.set_fullscreen(true).map_err(|e| format!("进入全屏失败: {e}"))?;
+      }
+      "exit_fullscreen" => {
+        win.set_fullscreen(false).map_err(|e| format!("退出全屏失败: {e}"))?;
+      }
+      "toggle_fullscreen" => {
+        let is_fs = win.is_fullscreen().unwrap_or(false);
+        win.set_fullscreen(!is_fs).map_err(|e| format!("切换全屏失败: {e}"))?;
+      }
       "close" => {
         win.close().map_err(|e| format!("关闭窗口失败: {e}"))?;
       }

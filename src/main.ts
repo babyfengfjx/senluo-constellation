@@ -3545,26 +3545,78 @@ async function applyFrontendUiZoom(zoomPercent: number, persist: boolean): Promi
   scheduleDesktopLayoutSyncAfterZoom();
 }
 
+let desktopImmersiveMode = false;
+let desktopImmersiveDrawerOpen = false;
+let desktopImmersiveHideTimer: number | null = null;
+const DESKTOP_IMMERSIVE_EDGE_WIDTH = 8;
+const DESKTOP_IMMERSIVE_DRAWER_WIDTH = 288;
+
+function clearDesktopImmersiveHideTimer(): void {
+  if (desktopImmersiveHideTimer !== null) {
+    clearTimeout(desktopImmersiveHideTimer);
+    desktopImmersiveHideTimer = null;
+  }
+}
+
+function setDesktopImmersiveDrawerOpen(open: boolean): void {
+  clearDesktopImmersiveHideTimer();
+  if (!desktopImmersiveMode) open = false;
+  if (desktopImmersiveDrawerOpen === open) return;
+  desktopImmersiveDrawerOpen = open;
+  const shell = document.querySelector<HTMLElement>(".desktop-shell.wx-desktop");
+  if (shell) {
+    shell.classList.toggle("is-immersive-drawer-open", open);
+  }
+  lastSyncedDesktopLayoutKey = "";
+  syncDesktopLeftPaneWidthToBackend(true);
+}
+
+function scheduleDesktopImmersiveDrawerClose(): void {
+  clearDesktopImmersiveHideTimer();
+  if (!desktopImmersiveMode || !desktopImmersiveDrawerOpen) return;
+  desktopImmersiveHideTimer = window.setTimeout(() => {
+    desktopImmersiveHideTimer = null;
+    setDesktopImmersiveDrawerOpen(false);
+  }, 260);
+}
+
+async function setDesktopImmersiveMode(enabled: boolean): Promise<void> {
+  if (!snapshot || isMobilePlatform(snapshot.platform)) return;
+  if (desktopImmersiveMode === enabled) return;
+  clearDesktopImmersiveHideTimer();
+  desktopImmersiveMode = enabled;
+  desktopImmersiveDrawerOpen = false;
+  try {
+    await invoke<void>("window_control", {
+      action: enabled ? "enter_fullscreen" : "exit_fullscreen",
+    });
+  } catch {
+  }
+  rerenderPreservingScroll();
+  lastSyncedDesktopLayoutKey = "";
+  syncDesktopLeftPaneWidthToBackend(true);
+  window.setTimeout(() => {
+    lastSyncedDesktopLayoutKey = "";
+    syncDesktopLeftPaneWidthToBackend(true);
+  }, 90);
+  window.setTimeout(() => {
+    lastSyncedDesktopLayoutKey = "";
+    syncDesktopLeftPaneWidthToBackend(true);
+  }, 240);
+}
+
+async function toggleDesktopImmersiveMode(): Promise<void> {
+  await setDesktopImmersiveMode(!desktopImmersiveMode);
+}
+
 function syncDesktopLeftPaneWidthToBackend(immediate = false): void {
   if (!snapshot || isMobilePlatform(snapshot.platform)) return;
   const push = () => {
     desktopBackendWidthRaf = null;
     if (!snapshot || isMobilePlatform(snapshot.platform)) return;
-    const stageEl =
-      document.querySelector<HTMLElement>(".wx-workspace-body > .wx-stage") ??
-      document.querySelector<HTMLElement>(".glass-split-stage > .wx-stage") ??
-      document.querySelector<HTMLElement>(".wx-stage");
-    const headerEl =
-      stageEl?.querySelector<HTMLElement>(".wx-stage-header") ??
-      document.querySelector<HTMLElement>(".wx-stage-header") ??
-      document.querySelector<HTMLElement>(".glass-topbar");
-    const stageRect = stageEl ? stageEl.getBoundingClientRect() : null;
     const vw = Number.isFinite(window.innerWidth) ? window.innerWidth : 0;
     const vh = Number.isFinite(window.innerHeight) ? window.innerHeight : 0;
     if (document.visibilityState === "hidden" || vw < 200 || vh < 200) {
-      return;
-    }
-    if (stageRect && (stageRect.width < 40 || stageRect.height < 40)) {
       return;
     }
     if (window.scrollX !== 0 || window.scrollY !== 0) {
@@ -3576,15 +3628,40 @@ function syncDesktopLeftPaneWidthToBackend(immediate = false): void {
     if (document.body.scrollTop !== 0) {
       document.body.scrollTop = 0;
     }
-    const rawWidth = stageRect ? stageRect.left + 1 : getDesktopLeftPaneWidth();
-    const headerBottom = headerEl ? headerEl.getBoundingClientRect().bottom : 130;
-    const rawTop = stageRect ? Math.max(headerBottom, stageRect.top + 1) : headerBottom;
-    const rawRightInset = stageRect && vw > 0 ? vw - stageRect.right + 1 : 15;
-    const rawBottomInset = stageRect && vh > 0 ? vh - stageRect.bottom + 1 : 15;
-    const width = Number.isFinite(rawWidth) ? Math.max(0, rawWidth) : getDesktopLeftPaneWidth();
-    const topOffset = Number.isFinite(rawTop) && rawTop > 0 ? rawTop : 130;
-    const rightInset = Number.isFinite(rawRightInset) ? Math.max(0, rawRightInset) : 15;
-    const bottomInset = Number.isFinite(rawBottomInset) ? Math.max(0, rawBottomInset) : 15;
+    let width: number;
+    let topOffset: number;
+    let rightInset: number;
+    let bottomInset: number;
+    if (desktopImmersiveMode) {
+      width = desktopImmersiveDrawerOpen
+        ? DESKTOP_IMMERSIVE_DRAWER_WIDTH
+        : DESKTOP_IMMERSIVE_EDGE_WIDTH;
+      topOffset = 0;
+      rightInset = 0;
+      bottomInset = 0;
+    } else {
+      const stageEl =
+        document.querySelector<HTMLElement>(".wx-workspace-body > .wx-stage") ??
+        document.querySelector<HTMLElement>(".glass-split-stage > .wx-stage") ??
+        document.querySelector<HTMLElement>(".wx-stage");
+      const headerEl =
+        stageEl?.querySelector<HTMLElement>(".wx-stage-header") ??
+        document.querySelector<HTMLElement>(".wx-stage-header") ??
+        document.querySelector<HTMLElement>(".glass-topbar");
+      const stageRect = stageEl ? stageEl.getBoundingClientRect() : null;
+      if (stageRect && (stageRect.width < 40 || stageRect.height < 40)) {
+        return;
+      }
+      const rawWidth = stageRect ? stageRect.left + 1 : getDesktopLeftPaneWidth();
+      const headerBottom = headerEl ? headerEl.getBoundingClientRect().bottom : 130;
+      const rawTop = stageRect ? Math.max(headerBottom, stageRect.top + 1) : headerBottom;
+      const rawRightInset = stageRect && vw > 0 ? vw - stageRect.right + 1 : 15;
+      const rawBottomInset = stageRect && vh > 0 ? vh - stageRect.bottom + 1 : 15;
+      width = Number.isFinite(rawWidth) ? Math.max(0, rawWidth) : getDesktopLeftPaneWidth();
+      topOffset = Number.isFinite(rawTop) && rawTop > 0 ? rawTop : 130;
+      rightInset = Number.isFinite(rawRightInset) ? Math.max(0, rawRightInset) : 15;
+      bottomInset = Number.isFinite(rawBottomInset) ? Math.max(0, rawBottomInset) : 15;
+    }
     const key = `${width.toFixed(1)}|${topOffset.toFixed(1)}|${rightInset.toFixed(1)}|${bottomInset.toFixed(1)}|${vw.toFixed(1)}|${vh.toFixed(1)}`;
     if (lastSyncedDesktopLayoutKey === key) return;
     lastSyncedDesktopLayoutKey = key;
@@ -7414,6 +7491,7 @@ function renderDesktopTopCapsuleBar(state: ManagerSnapshot): string {
               : `<span class="computer-control-dot" aria-hidden="true"></span>`;
           return `<button id="topbar-computer-control-btn" class="glass-icon-pill computer-control-pill ${activeClass}" title="${escapeHtml(tip)}" type="button">${ICON_COMPUTER_CONTROL}${badgeHtml}</button>`;
         })()}
+        <button id="topbar-immersive-btn" class="glass-icon-pill ${desktopImmersiveMode ? "active" : ""}" title="${tHtml("沉浸全屏模式 (F11)")}" aria-label="${tHtml("沉浸全屏模式 (F11)")}" type="button"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg></button>
         <button id="topbar-refresh-btn" class="glass-icon-pill ${topbarRefreshing ? "spinning" : ""}" title="${tHtml("立即刷新账号与同步状态")}" type="button" ${topbarRefreshing ? "disabled" : ""}>${ICON_REFRESH}</button>
         <button id="glass-cmd-palette-btn" class="glass-cmd-pill" title="${tHtml("打开快速命令与搜索")}" type="button">
           <span>${tHtml("命令")}</span>
@@ -7442,6 +7520,98 @@ function renderDesktopTopCapsuleBar(state: ManagerSnapshot): string {
         ${winControls}
       </div>
     </header>
+  `;
+}
+
+function renderDesktopImmersiveDock(state: ManagerSnapshot): string {
+  if (!desktopImmersiveMode || isMobilePlatform(state.platform)) return "";
+  const warmSet = new Set(state.warmAccounts.map((k) => `${k.providerId}:${k.uuid}`));
+  const groups = state.groupChats ?? [];
+  const enabledProviders = state.providers.filter(
+    (p) => p.enabled && !isHiddenBuiltinProviderId(p.id)
+  );
+  const groupsHtml =
+    groups.length > 0
+      ? `
+        <div class="wx-immersive-section-title">${tHtml("群聊")}</div>
+        <div class="wx-immersive-list">
+          ${groups
+            .map((g) => {
+              const isActive = state.activeGroupId === g.id;
+              return `
+                <button class="wx-immersive-item ${isActive ? "active" : ""}" data-immersive-switch-group="${escapeHtml(g.id)}" type="button">
+                  <span class="wx-immersive-item-icon">${ICON_GROUP}</span>
+                  <span class="wx-immersive-item-meta">
+                    <span class="wx-immersive-item-name">${escapeHtml(g.name)}</span>
+                    <span class="wx-immersive-item-sub">${tHtml("{0} 位成员", String(g.members.length))}</span>
+                  </span>
+                </button>
+              `;
+            })
+            .join("")}
+        </div>
+      `
+      : "";
+
+  const providerSectionsHtml = enabledProviders
+    .map((p) => {
+      const accs = state.accounts.filter((a) => a.providerId === p.id);
+      if (accs.length === 0) return "";
+      const rows = accs
+        .map((acc) => {
+          const isActive = !state.activeGroupId && isSameKey(state.activeAccount, acc);
+          const isWarm = warmSet.has(`${acc.providerId}:${acc.uuid}`);
+          const isLoggedOut = acc.authState === "logged_out";
+          const avatar = acc.avatarUrl?.trim()
+            ? `<img class="wx-immersive-avatar" src="${escapeHtml(acc.avatarUrl)}" alt="" draggable="false" />`
+            : renderProviderLogo(p, "wx-immersive-logo");
+          const statusDot = isLoggedOut
+            ? `<span class="wx-immersive-dot err" title="${tHtml("登录态失效")}"></span>`
+            : isWarm
+              ? `<span class="wx-immersive-dot warm" title="${tHtml("已常驻保活，点击瞬切")}"></span>`
+              : `<span class="wx-immersive-dot ok"></span>`;
+          const subText = isLoggedOut
+            ? t("需重新登录")
+            : acc.quotaText?.trim() || (isWarm ? t("常驻热态") : p.shortName);
+          return `
+            <button class="wx-immersive-item ${isActive ? "active" : ""}" data-immersive-switch-provider="${escapeHtml(acc.providerId)}" data-immersive-switch-uuid="${escapeHtml(acc.uuid)}" type="button">
+              <span class="wx-immersive-item-icon">${avatar}${statusDot}</span>
+              <span class="wx-immersive-item-meta">
+                <span class="wx-immersive-item-name">${escapeHtml(acc.alias)}</span>
+                <span class="wx-immersive-item-sub ${isLoggedOut ? "is-err" : ""}">${escapeHtml(subText)}</span>
+              </span>
+            </button>
+          `;
+        })
+        .join("");
+      return `
+        <div class="wx-immersive-section-title">
+          ${renderProviderLogo(p, "wx-immersive-sec-logo")}
+          <span>${escapeHtml(p.shortName)}</span>
+        </div>
+        <div class="wx-immersive-list">${rows}</div>
+      `;
+    })
+    .filter(Boolean)
+    .join("");
+
+  return `
+    <div id="wx-immersive-edge-trigger" class="wx-immersive-edge-trigger" title="${tHtml("移至左侧边缘切换账号")}" aria-hidden="true">
+      <span class="wx-immersive-edge-pill"></span>
+    </div>
+    <aside id="wx-immersive-drawer" class="wx-immersive-drawer" aria-label="${tHtml("沉浸模式悬浮账号切换")}">
+      <div class="wx-immersive-drawer-head">
+        <span class="wx-immersive-drawer-title">${tHtml("快速切换")}</span>
+        <div class="wx-immersive-drawer-ops">
+          <button id="wx-immersive-refresh-btn" class="wx-immersive-op-btn" title="${tHtml("刷新当前页面")}" type="button">${ICON_REFRESH}</button>
+          <button id="wx-immersive-exit-btn" class="wx-immersive-exit-btn" title="${tHtml("退出沉浸全屏 (F11)")}" type="button">${tHtml("退出 F11")}</button>
+        </div>
+      </div>
+      <div class="wx-immersive-drawer-body">
+        ${groupsHtml}
+        ${providerSectionsHtml}
+      </div>
+    </aside>
   `;
 }
 
@@ -21749,7 +21919,7 @@ function render(): void {
       ? buildDesktopExtensionContext(snapshot)
       : null;
     root.innerHTML = `
-      <div class="desktop-shell wx-desktop ${snapshot.platform === "windows" ? "is-windows" : snapshot.platform === "macos" ? "is-macos" : ""}">
+      <div class="desktop-shell wx-desktop ${snapshot.platform === "windows" ? "is-windows" : snapshot.platform === "macos" ? "is-macos" : ""} ${desktopImmersiveMode ? "is-immersive" : ""} ${desktopImmersiveMode && desktopImmersiveDrawerOpen ? "is-immersive-drawer-open" : ""}">
         <div class="lg-blobs" aria-hidden="true">
           <div class="lg-blob lg-blob-1"></div>
           <div class="lg-blob lg-blob-2"></div>
@@ -21808,6 +21978,7 @@ function render(): void {
               : ""
           }
         </div>
+        ${renderDesktopImmersiveDock(snapshot)}
         ${renderDesktopControlFloatingBar()}
         ${renderDesktopNoticeToast(snapshot)}
         ${renderDownloadToast()}
@@ -24206,6 +24377,58 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     ev.stopPropagation();
     void openSettingsModal("computer");
   });
+
+  document.querySelector("#topbar-immersive-btn")?.addEventListener("click", () => {
+    void toggleDesktopImmersiveMode();
+  });
+
+  const immersiveTriggerEl = document.querySelector<HTMLElement>("#wx-immersive-edge-trigger");
+  const immersiveDrawerEl = document.querySelector<HTMLElement>("#wx-immersive-drawer");
+  immersiveTriggerEl?.addEventListener("mouseenter", () => {
+    clearDesktopImmersiveHideTimer();
+    setDesktopImmersiveDrawerOpen(true);
+  });
+  immersiveDrawerEl?.addEventListener("mouseenter", () => {
+    clearDesktopImmersiveHideTimer();
+  });
+  immersiveDrawerEl?.addEventListener("mouseleave", () => {
+    scheduleDesktopImmersiveDrawerClose();
+  });
+  document.querySelector("#wx-immersive-exit-btn")?.addEventListener("click", () => {
+    void setDesktopImmersiveMode(false);
+  });
+  document.querySelector("#wx-immersive-refresh-btn")?.addEventListener("click", async () => {
+    setDesktopImmersiveDrawerOpen(false);
+    if (snapshot?.activeAccount && !snapshot.activeGroupId) {
+      await callCommand("reload_active_account", {}, null);
+    }
+  });
+  document.querySelectorAll<HTMLButtonElement>("[data-immersive-switch-group]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const gid = btn.dataset.immersiveSwitchGroup;
+      if (!gid) return;
+      setDesktopImmersiveDrawerOpen(false);
+      await callCommand("select_group_chat", { groupId: gid }, null);
+    });
+  });
+  document
+    .querySelectorAll<HTMLButtonElement>("[data-immersive-switch-provider]")
+    .forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const providerId = btn.dataset.immersiveSwitchProvider;
+        const uuid = btn.dataset.immersiveSwitchUuid;
+        if (!providerId || !uuid) return;
+        setDesktopImmersiveDrawerOpen(false);
+        const alreadyWarm = Boolean(
+          snapshot?.warmAccounts.some((k) => k.providerId === providerId && k.uuid === uuid)
+        );
+        await callCommand(
+          "switch_account",
+          { providerId, uuid },
+          alreadyWarm ? null : { providerId, uuid }
+        );
+      });
+    });
 
   document.querySelector("#topbar-refresh-btn")?.addEventListener("click", async () => {
     if (topbarRefreshing) return;
@@ -36500,6 +36723,18 @@ async function bootstrap(): Promise<void> {
   });
 
   window.addEventListener("keydown", async (ev) => {
+    if (
+      ev.key === "F11" &&
+      !ev.ctrlKey &&
+      !ev.altKey &&
+      !ev.metaKey &&
+      snapshot &&
+      !isMobilePlatform(snapshot.platform)
+    ) {
+      ev.preventDefault();
+      await toggleDesktopImmersiveMode();
+      return;
+    }
     if (ev.key === "Escape" && modal.kind === "none" && chatMultiSelectMode && !chatMultiSelectDeleting) {
       ev.preventDefault();
       exitChatMultiSelectMode();
@@ -36626,6 +36861,10 @@ async function bootstrap(): Promise<void> {
         }
       }
     }
+  });
+
+  void listen("desktop-toggle-immersive", () => {
+    void toggleDesktopImmersiveMode();
   });
 
   void listen<string>("welfare-refresh", () => {

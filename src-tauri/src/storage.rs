@@ -227,7 +227,7 @@ pub const MAX_UI_ZOOM_PERCENT: u16 = 150;
 pub const MIN_WARM_DESKTOP_VIEWS: u8 = 2;
 pub const MAX_WARM_DESKTOP_VIEWS_LIMIT: u8 = 24;
 #[cfg(windows)]
-pub const DEFAULT_WARM_DESKTOP_VIEWS: u8 = 4;
+pub const DEFAULT_WARM_DESKTOP_VIEWS: u8 = 10;
 #[cfg(not(windows))]
 pub const DEFAULT_WARM_DESKTOP_VIEWS: u8 = 10;
 pub const DEFAULT_IDLE_RECLAIM_MINS: u16 = 30;

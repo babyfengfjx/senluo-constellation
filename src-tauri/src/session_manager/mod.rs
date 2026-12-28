@@ -4008,7 +4008,7 @@ impl SessionManager {
           .map(|(k, entry)| (k.clone(), entry.last_used_ms))
           .collect();
         candidates.sort_by_key(|(_, last_used)| *last_used);
-        let keep_recent = (max_warm / 2).clamp(2, 6).min(locked.warm_pool.len());
+        let keep_recent = (max_warm.saturating_mul(3) / 4).clamp(4, 8).min(locked.warm_pool.len());
         for (victim, _) in candidates {
           if locked.warm_pool.len() <= keep_recent {
             break;
@@ -4035,30 +4035,51 @@ impl SessionManager {
     {
       let suspend_candidates: Vec<(AccountKey, String, u64, Arc<AtomicBool>)> = {
         let locked = self.inner.lock().await;
-        let needs_auth_members = Self::group_needs_auth_members(&locked);
-        locked
-          .warm_pool
-          .iter()
-          .filter(|(k, entry)| {
-            !entry.suspended.load(Ordering::SeqCst)
-              && entry.paint_ready
-              && entry.popup_label.is_none()
-              && entry.last_used_ms > 0
-              && now.saturating_sub(entry.last_used_ms) >= 180_000
-              && locked.active_slot.as_ref().map(|s| &s.account_key) != Some(*k)
-              && !locked.desktop_extra_webviews.iter().any(|(ek, ..)| ek == *k)
-              && locked.in_flight_group_members.get(*k).copied().unwrap_or(0) == 0
-              && !needs_auth_members.contains(*k)
-          })
-          .map(|(k, entry)| {
-            (
-              k.clone(),
-              entry.webview_label.clone(),
-              entry.view_instance_id,
-              Arc::clone(&entry.suspended),
-            )
-          })
-          .collect()
+        let idle_reclaim_mins = locked.store.settings.idle_reclaim_mins;
+        if idle_reclaim_mins == 0 {
+          // 设为「永不回收」时，绝不挂起后台 WebView2，保证切号 0 延迟不断连
+          Vec::new()
+        } else {
+          let needs_auth_members = Self::group_needs_auth_members(&locked);
+          // 保护最近活跃的前 6 个常驻页面永不 TrySuspend，避免切回 Muse 等账号时重新预热
+          let mut by_recent: Vec<(&AccountKey, u64)> = locked
+            .warm_pool
+            .iter()
+            .filter(|(_, entry)| entry.paint_ready)
+            .map(|(k, entry)| (k, entry.last_used_ms))
+            .collect();
+          by_recent.sort_by(|a, b| b.1.cmp(&a.1));
+          let protected_hot: HashSet<AccountKey> = by_recent
+            .into_iter()
+            .take(6)
+            .map(|(k, _)| k.clone())
+            .collect();
+          let suspend_after_ms = (idle_reclaim_mins as u64).max(15).saturating_mul(60_000);
+          locked
+            .warm_pool
+            .iter()
+            .filter(|(k, entry)| {
+              !protected_hot.contains(*k)
+                && !entry.suspended.load(Ordering::SeqCst)
+                && entry.paint_ready
+                && entry.popup_label.is_none()
+                && entry.last_used_ms > 0
+                && now.saturating_sub(entry.last_used_ms) >= suspend_after_ms
+                && locked.active_slot.as_ref().map(|s| &s.account_key) != Some(*k)
+                && !locked.desktop_extra_webviews.iter().any(|(ek, ..)| ek == *k)
+                && locked.in_flight_group_members.get(*k).copied().unwrap_or(0) == 0
+                && !needs_auth_members.contains(*k)
+            })
+            .map(|(k, entry)| {
+              (
+                k.clone(),
+                entry.webview_label.clone(),
+                entry.view_instance_id,
+                Arc::clone(&entry.suspended),
+              )
+            })
+            .collect()
+        }
       };
 
       let busy_check_js = r#"(() => {
@@ -4808,6 +4829,8 @@ impl SessionManager {
           Self::snapshot_from_locked(&locked)
         };
         self.emit_snapshot(app, &snap);
+        self.mark_store_dirty();
+        self.schedule_auth_cloud_push(app);
         crate::observability::log_event(
           "INFO",
           "cookie.keepalive",

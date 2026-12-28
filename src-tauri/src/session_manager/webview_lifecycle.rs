@@ -2166,7 +2166,20 @@ impl SessionManager {
     .initialization_script(crate::site_adapters::NET_HOOK_INIT_JS)
     .initialization_script(PROTOCOL_CAPTURE_INIT_JS)
     .initialization_script(desktop_bridge_js.to_string())
-    .initialization_script(external_links_script);
+    .initialization_script(external_links_script)
+    .initialization_script(
+      r#"(() => {
+        if (window !== window.top || window.__senluoImmersiveKeyHooked) return;
+        window.__senluoImmersiveKeyHooked = true;
+        window.addEventListener('keydown', (ev) => {
+          if (ev.key === 'F11' && !ev.ctrlKey && !ev.altKey && !ev.metaKey) {
+            ev.preventDefault();
+            ev.stopImmediatePropagation();
+            try { location.href = 'senluo-desktop://hotkey?action=toggle_immersive'; } catch (_) {}
+          }
+        }, true);
+      })();"#,
+    );
 
     if let Some(ls_restore_js) = Self::build_local_storage_restore_js(profile_dir) {
       builder = builder.initialization_script(ls_restore_js);
@@ -2213,6 +2226,17 @@ impl SessionManager {
         return false;
       }
       if url.scheme() == "senluo-desktop" {
+        if url.host_str() == Some("hotkey") {
+          let action = url
+            .query_pairs()
+            .find(|(k, _)| k == "action")
+            .map(|(_, v)| v.into_owned())
+            .unwrap_or_default();
+          if action == "toggle_immersive" {
+            let _ = app_for_nav.emit("desktop-toggle-immersive", ());
+          }
+          return false;
+        }
         use base64::Engine as _;
         let mut req_id = String::new();
         let mut approved = false;
@@ -5961,13 +5985,23 @@ impl SessionManager {
     };
 
     if became_authenticated {
-      self.invalidate_windows_protocol_cookie_cache(&base_account_key(&key));
-      self.invalidate_sync_cookie_cache(&base_account_key(&key));
       let pdir = {
         let locked = self.inner.lock().await;
         locked.app_data_dir.join("profiles").join(&key.uuid)
       };
-      Self::clear_deferred_windows_cookies(&pdir);
+      // 修复 Windows 延迟 Cookie 误删（上游 #129）：
+      // 仅当真实 WebView 窗口（view_instance_id > 0）完成加载并确认已登录时，
+      // 才清理 .deferred-sync-cookies.json 与协议缓存；后台协议探活（view_instance_id == 0）
+      // 从未把延迟 Cookie 写入 WebView2，绝不能提前删掉暂存文件。
+      let has_pending_deferred =
+        cfg!(windows) && pdir.join(super::accounts_proxy::DEFERRED_WINDOWS_COOKIES_FILE).exists();
+      if view_instance_id > 0 || !has_pending_deferred {
+        self.invalidate_windows_protocol_cookie_cache(&base_account_key(&key));
+        self.invalidate_sync_cookie_cache(&base_account_key(&key));
+      }
+      if view_instance_id > 0 {
+        Self::clear_deferred_windows_cookies(&pdir);
+      }
     }
     if let Some(title) = fg_title {
       #[cfg(desktop)]

@@ -19477,3 +19477,273 @@ html[data-theme="dark"] .pool-warn-hint {
   border-color: rgba(248, 113, 113, 0.32);
   background: rgba(239, 68, 68, 0.1);
 }
+
+/* ========== 桌面端沉浸全屏模式 (F11) 与左侧悬浮账号切换 ========== */
+.desktop-shell.wx-desktop.is-immersive .glass-topbar,
+.desktop-shell.wx-desktop.is-immersive .wx-top-edge-drag,
+.desktop-shell.wx-desktop.is-immersive .global-notice-strip,
+.desktop-shell.wx-desktop.is-immersive .sponsor-banner-strip,
+.desktop-shell.wx-desktop.is-immersive .wx-left-rail,
+.desktop-shell.wx-desktop.is-immersive .wx-middle-col,
+.desktop-shell.wx-desktop.is-immersive .wx-seam-toggle-slot,
+.desktop-shell.wx-desktop.is-immersive .wx-stage-header {
+  display: none !important;
+}
+
+.desktop-shell.wx-desktop.is-immersive .wx-workspace-body {
+  padding: 0 !important;
+  gap: 0 !important;
+  height: 100vh !important;
+}
+
+.desktop-shell.wx-desktop.is-immersive .wx-stage {
+  margin: 0 0 0 8px !important;
+  border-radius: 0 !important;
+  border: none !important;
+  box-shadow: none !important;
+  transition: margin-left 0.14s ease;
+}
+
+.desktop-shell.wx-desktop.is-immersive.is-immersive-drawer-open .wx-stage {
+  margin-left: 288px !important;
+}
+
+.wx-immersive-edge-trigger {
+  position: fixed;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  width: 8px;
+  z-index: 950;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  background: transparent;
+}
+
+.wx-immersive-edge-pill {
+  width: 3px;
+  height: 54px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.38);
+  transition: background 0.15s ease, height 0.15s ease;
+}
+
+.wx-immersive-edge-trigger:hover .wx-immersive-edge-pill {
+  height: 82px;
+  background: rgba(96, 165, 250, 0.85);
+}
+
+.desktop-shell.wx-desktop.is-immersive.is-immersive-drawer-open .wx-immersive-edge-trigger {
+  pointer-events: none;
+  opacity: 0;
+}
+
+.wx-immersive-drawer {
+  position: fixed;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  width: 288px;
+  z-index: 960;
+  display: flex;
+  flex-direction: column;
+  background: rgba(248, 250, 252, 0.96);
+  border-right: 1px solid rgba(15, 23, 42, 0.1);
+  box-shadow: 8px 0 28px rgba(15, 23, 42, 0.16);
+  transform: translateX(-100%);
+  opacity: 0;
+  pointer-events: none;
+  transition: transform 0.15s ease, opacity 0.15s ease;
+}
+
+:root[data-theme="dark"] .wx-immersive-drawer {
+  background: rgba(17, 22, 34, 0.97);
+  border-right-color: rgba(148, 163, 184, 0.16);
+  box-shadow: 8px 0 32px rgba(0, 0, 0, 0.48);
+}
+
+.desktop-shell.wx-desktop.is-immersive.is-immersive-drawer-open .wx-immersive-drawer {
+  transform: translateX(0);
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.wx-immersive-drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 12px 10px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+  flex: 0 0 auto;
+}
+
+.wx-immersive-drawer-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--wx-text);
+}
+
+.wx-immersive-drawer-ops {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.wx-immersive-op-btn,
+.wx-immersive-exit-btn {
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  background: rgba(148, 163, 184, 0.1);
+  color: var(--wx-text);
+  border-radius: 8px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 26px;
+  font-size: 11.5px;
+  padding: 0 8px;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.wx-immersive-op-btn {
+  width: 26px;
+  padding: 0;
+}
+
+.wx-immersive-op-btn:hover,
+.wx-immersive-exit-btn:hover {
+  background: rgba(59, 130, 246, 0.16);
+  border-color: rgba(59, 130, 246, 0.45);
+}
+
+.wx-immersive-drawer-body {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 8px 10px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.wx-immersive-section-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 4px 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--wx-muted);
+}
+
+.wx-immersive-sec-logo {
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  object-fit: contain;
+}
+
+.wx-immersive-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.wx-immersive-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 9px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--wx-text);
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.wx-immersive-item:hover {
+  background: rgba(148, 163, 184, 0.12);
+}
+
+.wx-immersive-item.active {
+  background: rgba(59, 130, 246, 0.14);
+  border-color: rgba(59, 130, 246, 0.38);
+}
+
+.wx-immersive-item-icon {
+  position: relative;
+  width: 28px;
+  height: 28px;
+  flex: 0 0 28px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(148, 163, 184, 0.12);
+}
+
+.wx-immersive-avatar,
+.wx-immersive-logo {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  object-fit: cover;
+}
+
+.wx-immersive-dot {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(17, 22, 34, 0.9);
+}
+
+.wx-immersive-dot.warm {
+  background: #22c55e;
+  box-shadow: 0 0 6px rgba(34, 197, 94, 0.75);
+}
+
+.wx-immersive-dot.ok {
+  background: #60a5fa;
+}
+
+.wx-immersive-dot.err {
+  background: #ef4444;
+}
+
+.wx-immersive-item-meta {
+  min-width: 0;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.wx-immersive-item-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--wx-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wx-immersive-item-sub {
+  font-size: 11px;
+  color: var(--wx-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wx-immersive-item-sub.is-err {
+  color: #f87171;
+}

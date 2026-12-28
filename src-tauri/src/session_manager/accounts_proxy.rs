@@ -962,6 +962,8 @@ impl SessionManager {
       locked.store.accounts[index] = previous;
       return Err(err);
     }
+    self.mark_store_dirty();
+    self.schedule_auth_cloud_push(app);
 
     #[cfg(desktop)]
     if proxy_changed || timezone_changed {
