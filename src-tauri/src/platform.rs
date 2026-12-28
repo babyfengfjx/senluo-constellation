@@ -263,7 +263,13 @@ pub fn parse_account_timezone(raw: &str) -> Result<Option<String>, String> {
 }
 
 #[cfg_attr(all(not(desktop), not(mobile)), allow(dead_code))]
-pub fn build_timezone_override_init_js(timezone: &str) -> String {
+pub fn build_timezone_override_init_js(_timezone: &str) -> String {
+  // 已移除时区伪装功能：始终使用真实系统时区，避免 JS Date.prototype / Intl 篡改引发风控
+  String::new()
+}
+
+#[allow(dead_code)]
+fn _disabled_build_timezone_override_init_js(timezone: &str) -> String {
   let tz_json = serde_json::to_string(timezone).unwrap_or_else(|_| "\"UTC\"".to_string());
   format!(
     r#"(() => {{
@@ -2774,6 +2780,16 @@ pub fn verify_desktop_profile_binding(
 
 #[cfg(windows)]
 pub async fn configure_windows_timezone(
+  _webview: &tauri::Webview,
+  _timezone: Option<&str>,
+) -> Result<(), String> {
+  // 已移除时区伪装功能：不再通过 WebView2 CDP 调用 Emulation.setTimezoneOverride
+  Ok(())
+}
+
+#[cfg(windows)]
+#[allow(dead_code)]
+async fn _disabled_configure_windows_timezone(
   webview: &tauri::Webview,
   timezone: Option<&str>,
 ) -> Result<(), String> {

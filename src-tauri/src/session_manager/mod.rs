@@ -1332,6 +1332,39 @@ impl SessionManager {
         loaded.startup_notice = Some(error);
       }
     }
+    // 极简防风控模式：启动时强制清理遗留时区伪装、关闭自动审批，并锁定严风控账号走纯净网页模式
+    let mut sanitized_safe_defaults = false;
+    if loaded.store.settings.auto_approve {
+      loaded.store.settings.auto_approve = false;
+      sanitized_safe_defaults = true;
+    }
+    if loaded.store.settings.muse_video_auto_switch_enabled {
+      loaded.store.settings.muse_video_auto_switch_enabled = false;
+      sanitized_safe_defaults = true;
+    }
+    if loaded.store.settings.silent_sync_interval_mins != 0 {
+      loaded.store.settings.silent_sync_interval_mins = 0;
+      sanitized_safe_defaults = true;
+    }
+    for acc in &mut loaded.store.accounts {
+      if acc.timezone.is_some() {
+        acc.timezone = None;
+        sanitized_safe_defaults = true;
+      }
+      if Self::is_strict_antibot_provider(&acc.provider_id) && acc.lightweight_chat {
+        acc.lightweight_chat = false;
+        sanitized_safe_defaults = true;
+      }
+    }
+    for pool in &mut loaded.store.proxy_pools {
+      if pool.timezone.is_some() {
+        pool.timezone = None;
+        sanitized_safe_defaults = true;
+      }
+    }
+    if sanitized_safe_defaults && loaded.storage.error().is_none() {
+      let _ = loaded.storage.save(&mut loaded.store, MessageWrites::Unchanged);
+    }
     let initial_minimize = loaded.store.settings.minimize_to_tray;
     #[cfg(desktop)]
     crate::platform::set_prevent_sleep(loaded.store.settings.prevent_sleep);
@@ -1716,6 +1749,7 @@ impl SessionManager {
     res
   }
 
+  #[allow(dead_code)]
   fn start_webview_auto_approve_watcher(self: &Arc<Self>, app: AppHandle) {
     let mgr = Arc::clone(self);
     tauri::async_runtime::spawn(async move {
@@ -3450,41 +3484,7 @@ impl SessionManager {
           let _ = mgr_cue.ensure_cue_listener(&app_cue).await;
         });
       }
-      {
-        let bridge_cfg = {
-          let locked = self.inner.lock().await;
-          locked.store.settings.browser_bridge.clone()
-        };
-        if bridge_cfg.enabled {
-          self
-            .browser_bridge
-            .sync_with_config(Arc::clone(self), app.clone(), bridge_cfg)
-            .await;
-        }
-      }
-      {
-        let local_mcp_cfg = {
-          let locked = self.inner.lock().await;
-          locked.store.settings.local_mcp.clone()
-        };
-        if local_mcp_cfg.enabled {
-          self
-            .local_mcp
-            .sync_with_config(app.clone(), Arc::clone(self), local_mcp_cfg)
-            .await;
-        }
-      }
-      {
-        let im_cfgs = {
-          let locked = self.inner.lock().await;
-          locked.store.settings.im_channels.clone()
-        };
-        if im_cfgs.iter().any(|c| c.enabled) {
-          self
-            .im_channels
-            .sync_channels(Arc::clone(self), app.clone(), im_cfgs);
-        }
-      }
+      // 极简防风控模式：默认不自启浏览器扩展桥接 / 本地 MCP / IM 机器人频道
       self.start_webview_reply_notify_watcher(app.clone());
     }
 
@@ -3525,7 +3525,7 @@ impl SessionManager {
       let _ = crate::platform::mobile::subscribe_events(app, channel).await;
     }
 
-    self.start_webview_auto_approve_watcher(app.clone());
+    // 极简防风控模式：不启动自动审批后台守护线程
     crate::extensions::start_pro_background_services(app.clone(), Arc::clone(self)).await;
     self.retry_pending_cleanups(app).await;
     {
@@ -3598,30 +3598,12 @@ impl SessionManager {
           })
           .collect()
       };
-      for key in lw_keys {
-        if key.provider_id.is_cue() {
-          let _ = mgr_periodic.refresh_cue_account_status(&app_periodic, &key.uuid).await;
-        } else {
-          let _ = mgr_periodic
-            .refresh_lightweight_account_status(&app_periodic, key, false)
-            .await;
-        }
-      }
-      mgr_periodic
-        .refresh_web_accounts_quota_via_api(&app_periodic, false)
-        .await;
-
+      // 极简防风控模式：启动后与定时循环均不再静默扫号或刷额度，仅执行云端元数据自动推送
+      let _ = lw_keys;
       let mut interval = tokio::time::interval(tokio::time::Duration::from_secs(60));
       interval.tick().await;
       loop {
         interval.tick().await;
-        let interval_mins = {
-          let locked = mgr_periodic.inner.lock().await;
-          locked.store.settings.silent_sync_interval_mins
-        };
-        if interval_mins > 0 {
-          mgr_periodic.trigger_silent_sync(&app_periodic, false).await;
-        }
         let _ = mgr_periodic
           .run_cloud_auto_push(&app_periodic, CloudAutoPushTrigger::Periodic)
           .await;

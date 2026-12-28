@@ -333,17 +333,6 @@ type AccountDraft = {
   lightweightChat?: boolean;
 };
 
-const TIMEZONE_PRESETS: Array<{ label: string; value: string }> = [
-  { label: "跟随系统", value: "" },
-  { label: "纽约", value: "America/New_York" },
-  { label: "洛杉矶", value: "America/Los_Angeles" },
-  { label: "伦敦", value: "Europe/London" },
-  { label: "东京", value: "Asia/Tokyo" },
-  { label: "新加坡", value: "Asia/Singapore" },
-  { label: "上海", value: "Asia/Shanghai" },
-  { label: "UTC", value: "UTC" },
-];
-
 type ProxyPoolNodeTestResult = {
   nodeId?: string;
   proxy: string;
@@ -2762,7 +2751,6 @@ const ICON_WIN_CLOSE = `<svg width="10" height="10" viewBox="0 0 12 12" stroke="
 const ICON_DASHBOARD = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>`;
 const ICON_TEMPLATE = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>`;
 const ICON_HISTORY = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>`;
-const ICON_BRAIN = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"/><path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z"/><path d="M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4"/><path d="M17.599 6.5a3 3 0 0 0 .399-1.375"/><path d="M6.003 5.125A3 3 0 0 0 6.401 6.5"/><path d="M3.477 10.896a4 4 0 0 1 .585-.396"/><path d="M19.938 10.5a4 4 0 0 1 .585.396"/><path d="M6 18a4 4 0 0 1-1.967-.516"/><path d="M19.967 17.484A4 4 0 0 1 18 18"/></svg>`;
 const ICON_NOTEBOOK_SM = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/><line x1="8" y1="7" x2="15" y2="7"/></svg>`;
 
 const CUSTOM_SITE_PRESETS: Array<{ name: string; shortName: string; entryUrl: string; allowedHosts: string }> = [
@@ -7457,11 +7445,6 @@ function renderDesktopLeftRail(state: ManagerSnapshot): string {
       </nav>
       ${pagerHtml}
       <div class="wx-rail-footer">
-        <button id="rail-brain-btn" class="wx-rail-util-btn ${modal.kind === "brain" ? "active" : ""}" title="${tHtml("内置大脑 · 配置主模型与多号大脑")}" type="button">
-          <span class="wx-rail-icon">
-            ${ICON_BRAIN}
-          </span>
-        </button>
         ${
           allAiPills.length > 2
             ? `<button id="chat-filter-config-btn" class="wx-rail-util-btn" title="${tHtml("自定义分类显示与排序")}" type="button">
@@ -9557,12 +9540,7 @@ function renderDesktopDetailDrawer(
   const lightweight = usesNativeDirectStage(acc);
   const presence = resolveAccountPresence(state, acc);
   const canToggleLightweight =
-    !isMobilePlatform(state.platform)
-      ? acc.providerId === "xiaodou" ||
-        ((acc.providerId === "hark" || acc.providerId === "muse") &&
-          (acc.authState === "authenticated" || Boolean(acc.lightweightChat)))
-      : (acc.providerId === "hark" || acc.providerId === "muse") &&
-        (acc.authState === "authenticated" || Boolean(acc.lightweightChat));
+    !isMobilePlatform(state.platform) && acc.providerId === "xiaodou";
 
   const accountEmail = resolveAccountEmail(acc);
   return `
@@ -9601,7 +9579,6 @@ function renderDesktopDetailDrawer(
         <div class="wx-drawer-section-title">${tHtml("网络与环境隔离")}</div>
         <div class="wx-drawer-card">
           <div class="wx-drawer-kv"><span>${tHtml("代理路由")}</span><strong title="${escapeHtml(drawerProxyText)}">${escapeHtml(drawerProxyText)}</strong></div>
-          <div class="wx-drawer-kv"><span>${tHtml("伪装时区")}</span><strong title="${escapeHtml(acc.timezone || t("跟随系统"))}">${escapeHtml(acc.timezone || t("跟随系统"))}</strong></div>
           ${(() => {
             const purityKey = `${acc.providerId}::${acc.uuid}`;
             const pEntry = accountIpPurityMap.get(purityKey);
@@ -9759,10 +9736,7 @@ function renderDesktopStageArea(
       : activeAcc.proxyUrl
         ? t("独立代理")
         : "";
-    const supportsLightweight =
-      activeAcc.providerId === "xiaodou" ||
-      ((activeAcc.providerId === "hark" || activeAcc.providerId === "muse") &&
-        (activeAcc.authState === "authenticated" || Boolean(activeAcc.lightweightChat)));
+    const supportsLightweight = activeAcc.providerId === "xiaodou";
     const modeHtml = supportsLightweight
       ? `
         <div class="wx-mode-seg" role="group" aria-label="${tHtml("对话模式切换")}">
@@ -13419,12 +13393,6 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
         : state.settings.globalShortcut
           ? t("未激活")
           : t("已禁用");
-    const intervalPresets = [
-      { label: t("5 分钟"), val: 5 },
-      { label: t("15 分钟"), val: 15 },
-      { label: t("30 分钟"), val: 30 },
-      { label: t("仅手动"), val: 0 },
-    ];
     const maxWarmPresets = [
       { label: t("4 省内存"), val: 4 },
       { label: t("10 均衡"), val: 10 },
@@ -13437,27 +13405,13 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
       { label: t("30 分钟"), val: 30 },
       { label: t("60 分钟"), val: 60 },
     ];
-    const mhAccounts = state.accounts.filter(
-      (a) => a.providerId === "muse" || a.providerId === "hark"
-    );
-    const mhLightweightCount = mhAccounts.filter((a) => Boolean(a.lightweightChat)).length;
-    const mhWebCount = mhAccounts.length - mhLightweightCount;
     const isMobile = isMobilePlatform(state.platform);
     const supportsProxy = supportsAccountProxy(state.platform);
     const settingsTabs: Array<{ id: SettingsTab; label: string }> = [
       { id: "general", label: t("常规") },
       { id: "appearance", label: t("外观") },
-      { id: "automation", label: t("智能与保活") },
-      { id: "broadcast" as const, label: t("一键群发") },
+      { id: "automation", label: t("保活与隔离") },
       { id: "notifications", label: t("消息提醒") },
-      ...(!isMobile
-        ? [
-            { id: "computer" as const, label: t("电脑控制") },
-            { id: "mcp" as const, label: t("MCP 扩展") },
-            ...(hasProExtensions() ? [{ id: "gateway" as const, label: t("API 网关") }] : []),
-            { id: "integrations" as const, label: t("扩展与通道") },
-          ]
-        : []),
       { id: "network" as const, label: t("网络与诊断") },
     ];
     const requestedTab = modal.tab;
@@ -13493,97 +13447,6 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
             <button class="appearance-seg-btn ${desktopChatSortMode === "recent" ? "active" : ""}" data-chat-sort-mode="recent" type="button">${tHtml("新消息置前")}</button>
           </div>
         </div>
-      </div>
-      <div class="appearance-section">
-        <div class="appearance-row-head">
-          <div>
-            <div class="appearance-title">${tHtml("翻译与 Agent 账号")}</div>
-            <div class="appearance-sub">${tHtml("社交指纹容器右键翻译时使用的引擎与目标语言；选协议翻译可指定 Muse（独立旁聊）、Hark、Cue、小豆、Dot 及 API/CLI 成员多号轮询。")}</div>
-          </div>
-        </div>
-        <label class="setting-row" for="modal-translation-engine">
-          <span class="setting-label">${tHtml("翻译引擎")}</span>
-          <select id="modal-translation-engine" class="modal-input setting-select" ${saving ? "disabled" : ""}>
-            <option value="free" ${modal.translationEngine === "free" ? "selected" : ""}>${tHtml("免费翻译（免配置）")}</option>
-            <option value="muse_side_chat" ${modal.translationEngine === "muse_side_chat" ? "selected" : ""}>${tHtml("AI 助手协议翻译（支持全部 Agent 账号）")}</option>
-            <option value="brain" ${modal.translationEngine === "brain" ? "selected" : ""}>${tHtml("本机内置大脑 / API")}</option>
-          </select>
-        </label>
-        <label class="setting-row" for="modal-translation-lang">
-          <span class="setting-label">${tHtml("接收消息默认译为")}</span>
-          <select id="modal-translation-lang" class="modal-input setting-select" ${saving ? "disabled" : ""}>
-            <option value="zh-CN" ${modal.translationTargetLang === "zh-CN" ? "selected" : ""}>简体中文 (zh-CN)</option>
-            <option value="en" ${modal.translationTargetLang === "en" ? "selected" : ""}>English (en)</option>
-            <option value="ja" ${modal.translationTargetLang === "ja" ? "selected" : ""}>日本語 (ja)</option>
-            <option value="ko" ${modal.translationTargetLang === "ko" ? "selected" : ""}>한국어 (ko)</option>
-            <option value="es" ${modal.translationTargetLang === "es" ? "selected" : ""}>Español (es)</option>
-          </select>
-        </label>
-        <label class="setting-row" for="modal-translation-secondary-lang">
-          <span class="setting-label">${tHtml("已是默认语言时互译为（含输入框）")}</span>
-          <select id="modal-translation-secondary-lang" class="modal-input setting-select" ${saving ? "disabled" : ""}>
-            <option value="en" ${modal.translationSecondaryLang === "en" ? "selected" : ""}>English (en)</option>
-            <option value="zh-CN" ${modal.translationSecondaryLang === "zh-CN" ? "selected" : ""}>简体中文 (zh-CN)</option>
-            <option value="ja" ${modal.translationSecondaryLang === "ja" ? "selected" : ""}>日本語 (ja)</option>
-            <option value="ko" ${modal.translationSecondaryLang === "ko" ? "selected" : ""}>한국어 (ko)</option>
-            <option value="es" ${modal.translationSecondaryLang === "es" ? "selected" : ""}>Español (es)</option>
-          </select>
-        </label>
-        ${(() => {
-          if (modal.translationEngine !== "muse_side_chat") return "";
-          const selectedUuids = modal.translationMuseUuids;
-          const protoProviders = new Set(["muse", "hark", "cue", "xiaodou", "dot", "gemini"]);
-          const providerTagMap: Record<string, string> = {
-            muse: "Muse",
-            hark: "Hark",
-            cue: "Cue",
-            xiaodou: t("小豆"),
-            dot: "Dot",
-            gemini: "Gemini",
-          };
-          const items: Array<{ id: string; tag: string; label: string }> = [];
-          for (const a of state.accounts) {
-            if (!protoProviders.has(a.providerId)) continue;
-            items.push({
-              id: a.uuid,
-              tag: providerTagMap[a.providerId] ?? a.providerId,
-              label: localizeAccountAlias(a.alias),
-            });
-          }
-          for (const ext of state.externalAgents ?? []) {
-            if (isMobile && ext.kind === "local_cli") continue;
-            items.push({
-              id: `ext:${ext.id}`,
-              tag: ext.kind === "local_cli" ? "CLI" : "API",
-              label: ext.name,
-            });
-          }
-          if (items.length === 0) {
-            return `<div class="modal-hint">${tHtml("当前尚未添加可用的 Agent 账号，请先在 AI 助手中登录 Muse / Hark / Cue / 小豆 / Dot 或配置 API 成员。")}</div>`;
-          }
-          return `
-            <div class="setting-field">
-              <div class="setting-field-head">
-                <span class="modal-desc">${tHtml("指定用于翻译的 Agent 账号（多选自动轮询，全不选则自动使用全部已登录 Agent 及 API 成员）")}</span>
-              </div>
-              <div class="preset-chips">
-                ${(() => {
-                  const selectedLower = new Set(selectedUuids.map((s) => s.toLowerCase()));
-                  return items
-                    .map((item) => {
-                      const checked = selectedLower.has(item.id.toLowerCase());
-                      return `<label class="preset-chip" style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
-                        <input type="checkbox" data-translation-muse-uuid="${escapeHtml(item.id)}" ${checked ? "checked" : ""} ${saving ? "disabled" : ""} />
-                        <span class="wx-brand-tag">${escapeHtml(item.tag)}</span>
-                        <span>${escapeHtml(item.label)}</span>
-                      </label>`;
-                    })
-                    .join("");
-                })()}
-              </div>
-            </div>
-          `;
-        })()}
       </div>
       ${!isMobile ? `
       <label class="setting-row" for="modal-tray-checkbox">
@@ -13624,78 +13487,6 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
     `;
 
     const automationTabHtml = `
-      <label class="setting-row" for="modal-auto-approve-checkbox">
-        <span class="setting-label">${isMobile ? t("自动审批权限请求（协议模式）") : t("自动审批权限请求（前台与后台保活账号）")}</span>
-        <input id="modal-auto-approve-checkbox" class="setting-checkbox" type="checkbox" ${modal.autoApprove ? "checked" : ""} ${saving ? "disabled" : ""} />
-      </label>
-      <div class="modal-hint">${isMobile ? t("开启后，单聊/群聊协议模式的工具授权请求将自动允许，并跳过删除/退出/支付等高危操作。") : t("开启后，单聊/群聊协议模式与保活网页的工具授权请求将自动允许，并跳过删除/退出/支付等高危操作。")}</div>
-      <label class="setting-row" for="modal-protocol-transport-checkbox">
-        <span class="setting-label">${tHtml("启用协议直连加速（Hark / Muse / Cue / 小豆，失败自动回退 WebView）")}</span>
-        <input id="modal-protocol-transport-checkbox" class="setting-checkbox" type="checkbox" ${modal.enableProtocolTransport ? "checked" : ""} ${saving ? "disabled" : ""} />
-      </label>
-      <label class="setting-row" for="modal-muse-direct-include-history-checkbox">
-        <span class="setting-label">${tHtml("Muse 单聊发送时拼接本地近期上下文（不开启则原样发送，使用 Muse 服务端记忆）")}</span>
-        <input id="modal-muse-direct-include-history-checkbox" class="setting-checkbox" type="checkbox" ${modal.museDirectIncludeHistory ? "checked" : ""} ${saving ? "disabled" : ""} />
-      </label>
-      <div class="modal-hint">${tHtml("关闭后，通过单聊或 MCP 发送给 Muse 的消息将原样直发，不再附加前 6 条本地历史拼接模板；MCP 调用也可单独传 include_history 覆盖。")}</div>
-      <label class="setting-row" for="modal-muse-video-autoswitch-checkbox">
-        <span class="setting-label">${tHtml("Muse 视频达上限时自动切号重发")}</span>
-        <input id="modal-muse-video-autoswitch-checkbox" class="setting-checkbox" type="checkbox" ${modal.museVideoAutoSwitchEnabled ? "checked" : ""} ${saving ? "disabled" : ""} />
-      </label>
-      <div class="modal-hint">${tHtml("仅影响视频生成额度，不影响聊天/生图；触发时标记原账号冷却，按所选分组自动切换备用 Muse 账号重发。")}</div>
-      ${(() => {
-        const allGroups = collectAllAccountGroupNames(state);
-        const scope = modal.museVideoSwitchScope;
-        const selectedGroup = modal.museVideoSwitchGroup;
-        const cooldownPresets = [6, 24, 72, 168];
-        return `
-        <div class="setting-field">
-          <div class="setting-field-head">
-            <label class="modal-desc" for="modal-muse-video-scope-select">${tHtml("切号范围")}</label>
-          </div>
-          <select id="modal-muse-video-scope-select" class="modal-input" ${saving ? "disabled" : ""}>
-            <option value="same_group" ${scope === "same_group" ? "selected" : ""}>${tHtml("仅同分组内切换")}</option>
-            <option value="specific_group" ${scope === "specific_group" ? "selected" : ""}>${tHtml("指定分组")}</option>
-            <option value="all" ${scope === "all" ? "selected" : ""}>${tHtml("全部已登录 Muse 账号")}</option>
-          </select>
-        </div>
-        ${
-          scope === "specific_group"
-            ? `<div class="setting-field">
-                <div class="setting-field-head">
-                  <label class="modal-desc" for="modal-muse-video-group-select">${tHtml("指定切号分组")}</label>
-                </div>
-                ${
-                  allGroups.length > 0
-                    ? (() => {
-                        const groupMissing = Boolean(selectedGroup) && !allGroups.includes(selectedGroup!);
-                        return `<select id="modal-muse-video-group-select" class="modal-input" ${saving ? "disabled" : ""}>
-                          ${groupMissing ? `<option value="" selected>${tHtml("请选择有效分组（原分组已不存在）")}</option>` : ""}
-                          ${allGroups.map((g) => `<option value="${escapeHtml(g)}" ${selectedGroup === g ? "selected" : ""}>${escapeHtml(g)}</option>`).join("")}
-                        </select>
-                        ${groupMissing ? `<div class="modal-hint" style="color:var(--danger);">${tHtml("原指定分组「{0}」已不存在，请重新选择", escapeHtml(selectedGroup!))}</div>` : ""}`;
-                      })()
-                    : `<div class="modal-hint">${tHtml("暂无分组，请先在账号分组中创建")}</div>`
-                }
-              </div>`
-            : ""
-        }
-        <div class="setting-field">
-          <div class="setting-field-head">
-            <label class="modal-desc" for="modal-muse-video-cooldown-input">${tHtml("视频冷却时长（小时）")}</label>
-          </div>
-          <input id="modal-muse-video-cooldown-input" class="modal-input" type="number" min="1" max="168" step="1" value="${escapeHtml(String(modal.museVideoCooldownHours))}" ${saving ? "disabled" : ""} />
-          <div class="preset-chips">
-            ${cooldownPresets.map((h) => `<button class="preset-chip" data-muse-vid-cd-preset="${h}" type="button" ${saving ? "disabled" : ""}>${h}h</button>`).join("")}
-          </div>
-        </div>
-        <div class="setting-field">
-          <div class="setting-field-head">
-            <label class="modal-desc" for="modal-muse-video-max-sw-input">${tHtml("单次最多切换次数")}</label>
-          </div>
-          <input id="modal-muse-video-max-sw-input" class="modal-input" type="number" min="1" max="10" step="1" value="${escapeHtml(String(modal.museVideoMaxSwitches))}" ${saving ? "disabled" : ""} />
-        </div>`;
-      })()}
       <label class="setting-row" for="modal-ai-note-access-checkbox">
         <span class="setting-label">${tHtml("允许 AI 读写全局笔记本（单聊与群聊）")}</span>
         <input id="modal-ai-note-access-checkbox" class="setting-checkbox" type="checkbox" data-ai-note-access-toggle="1" ${state.settings.aiNoteAccessEnabled ? "checked" : ""} ${saving ? "disabled" : ""} />
@@ -13741,38 +13532,6 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
             .join("")}
         </div>
         <div class="modal-hint">${tHtml("超过此时长未使用的后台网页将自动释放（最低保留一半热槽位，切入群聊不再清空）；设为 0 表示不自动回收。")}</div>
-      </div>
-      ${
-        mhAccounts.length > 0
-          ? `
-        <div class="setting-field">
-          <div class="setting-field-head">
-            <span class="modal-desc">${tHtml("Muse / Hark 原生轻量模式")}</span>
-            <span class="modal-hint">${tHtml("{0} 个网页端 · {1} 个轻量", mhWebCount, mhLightweightCount)}</span>
-          </div>
-          <div class="preset-chips">
-            <button id="modal-batch-lightweight-on-btn" class="btn mini-test-btn" type="button" ${saving || mhWebCount === 0 ? "disabled" : ""}>${tHtml("一键全部切轻量")}</button>
-            <button id="modal-batch-lightweight-off-btn" class="btn mini-test-btn" type="button" ${saving || mhLightweightCount === 0 ? "disabled" : ""}>${tHtml("全部切回网页")}</button>
-          </div>
-          <div class="modal-hint">${tHtml("轻量模式不启网页视图、不占保活名额，几十个账号也能秒切并收发消息；遇到风控验证时点「切回网页端」即可。")}</div>
-        </div>
-      `
-          : ""
-      }
-      <div class="setting-field">
-        <div class="setting-field-head">
-          <label class="modal-desc" for="modal-sync-interval-input">${tHtml("后台静默保活 / 额度检测间隔（分钟）")}</label>
-        </div>
-        <input id="modal-sync-interval-input" class="modal-input" type="number" min="0" max="120" step="1" value="${escapeHtml(String(modal.silentSyncIntervalMins))}" ${saving ? "disabled" : ""} />
-        <div class="preset-chips">
-          ${intervalPresets
-            .map(
-              (p) =>
-                `<button class="preset-chip" data-sync-interval-preset="${p.val}" type="button" ${saving ? "disabled" : ""}>${escapeHtml(p.label)}</button>`
-            )
-            .join("")}
-        </div>
-        <div class="modal-hint">${tHtml("窗口切回与定时检查均受此间隔限制；设为 0 则仅手动刷新。")}</div>
       </div>
       ` : ""}
     `;
@@ -13964,18 +13723,6 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
           <button id="settings-open-proxy-pool-btn" class="btn mini-test-btn" type="button" ${saving ? "disabled" : ""}>${tHtml("管理代理池 ({0})", (state.proxyPools ?? []).length)}</button>
         </div>
         <div class="modal-hint">${tHtml("也可在账号列表顶部工具栏直接点击「代理池」，支持 HTTP / SOCKS5（含账密）与故障自动切换。")}</div>
-      </div>
-      ` : ""}
-      ${!isMobile ? `
-      <div class="setting-field">
-        <label class="setting-row" for="modal-proto-capture-checkbox">
-          <span class="setting-label">${tHtml("协议接口抓包诊断（调试授权弹窗与上传）")}</span>
-          <input id="modal-proto-capture-checkbox" class="setting-checkbox" type="checkbox" ${state.protocolCaptureEnabled ? "checked" : ""} ${saving ? "disabled" : ""} />
-        </label>
-        <div class="setting-field-head">
-          <span class="modal-hint">${tHtml("开启后在右侧账号页面触发一次「允许/拒绝」或图片上传，再点击导出（自动脱敏 Cookie 与密钥）。")}</span>
-          <button id="modal-export-proto-capture-btn" class="btn mini-test-btn" type="button" ${saving ? "disabled" : ""}>${tHtml("导出抓包")}</button>
-        </div>
       </div>
       ` : ""}
       ${!LOCAL_TELEMETRY_DISABLED && state.officialServerUrl?.trim() ? `
@@ -14941,21 +14688,6 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                   )
             }</div>
           ` : ""}
-          <label class="modal-desc" for="modal-timezone-input">${tHtml("自定义时区（留空跟随系统）")}</label>
-          <input id="modal-timezone-input" class="modal-input" maxlength="64" placeholder="${tHtml("IANA 时区（例如 America/New_York、Asia/Tokyo）")}" value="${escapeHtml(modal.timezoneDraft)}" autocomplete="off" spellcheck="false" ${saving ? "disabled" : ""} />
-          <div class="preset-chips">
-            ${TIMEZONE_PRESETS.map(
-              (p) =>
-                `<button class="preset-chip" data-timezone-preset="${escapeHtml(p.value)}" type="button" ${saving ? "disabled" : ""}>${escapeHtml(t(p.label))}</button>`
-            ).join("")}
-          </div>
-          <div class="modal-hint">${platform === "windows" ? t("通过 WebView2 原生接口按账号独立生效，留空则使用系统时区。") : t("文档加载前注入该账号独立页面，支持夏令时，留空则使用系统时区。")}</div>
-          ${!creating && (currentAcc?.providerId === "hark" || currentAcc?.providerId === "muse") ? `
-            <label class="modal-check-row">
-              <input id="modal-lightweight-toggle" class="setting-checkbox" type="checkbox" ${modal.lightweightChat ? "checked" : ""} ${saving ? "disabled" : ""} />
-              <span>${tHtml("原生轻量单聊模式（直接用协议卡片对话并释放右侧 WebView 内存；遇到授权确认或复杂网页操作时可随时切回网页端）")}</span>
-            </label>
-          ` : ""}
           ${cookieInfo ? `<div class="cookie-detail-box ${cookieInfo.tone}" title="${escapeHtml(cookieInfo.tooltip)}"><span class="cookie-expiry-dot"></span><span>${escapeHtml(cookieInfo.detailText)}</span></div>` : ""}
           ${isBatch ? `
             <div class="cookie-import-section">
@@ -14968,7 +14700,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                 </div>
               </div>
               <textarea id="modal-batch-cookie-input" class="modal-textarea compact-cookie-textarea" rows="5" placeholder="${tHtml("每行一条：a=1; b=2 或 备注----a=1; b=2\n多份 Netscape / JSON 可用独立行 --- 分隔，或直接点右上角批量选择多个 Cookie 文件")}" ${saving ? "disabled" : ""}>${escapeHtml(accountModal.batchTextDraft ?? "")}</textarea>
-              <div class="modal-hint" id="modal-batch-count-hint">${tHtml("已识别 {0} 个待导入账号（将统一应用上方代理与时区设置，备注留空自动提取登录邮箱）", String(batchItems.length))}</div>
+              <div class="modal-hint" id="modal-batch-count-hint">${tHtml("已识别 {0} 个待导入账号（将统一应用上方代理设置，备注留空自动提取登录邮箱）", String(batchItems.length))}</div>
               ${accountModal.batchResult ? `
                 <div class="cookie-detail-box ${accountModal.batchResult.failed > 0 ? "warn" : "ok"}" style="margin-top:8px;flex-direction:column;align-items:flex-start;gap:4px;">
                   <div><strong>${tHtml("导入结果：成功 {0} 个，失败 {1} 个", String(accountModal.batchResult.succeeded), String(accountModal.batchResult.failed))}</strong></div>
@@ -16339,14 +16071,6 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                 </label>
               </div>
               ${ppModal.error ? `<div id="modal-error-box" class="update-error-box" role="alert">${escapeHtml(tBackend(ppModal.error))}</div>` : ""}
-              <label class="modal-desc" for="pool-timezone-input">${tHtml("联动默认时区（可选）")}</label>
-              <input id="pool-timezone-input" class="modal-input" maxlength="64" placeholder="${tHtml("如 America/Los_Angeles（新绑定账号自动应用）")}" value="${escapeHtml(ppModal.timezoneDraft)}" ${saving ? "disabled" : ""} />
-              <div class="preset-chips">
-                ${TIMEZONE_PRESETS.map(
-                  (p) =>
-                    `<button class="preset-chip" data-pool-timezone-preset="${escapeHtml(p.value)}" type="button" ${saving ? "disabled" : ""}>${escapeHtml(t(p.label))}</button>`
-                ).join("")}
-              </div>
             </div>
             <div class="proxy-pool-col">
               <div class="pool-label-row">
@@ -17984,10 +17708,6 @@ function renderAccountRowHtml(
       proxyBadgeHtml = `<span class="proxy-status-icon is-err" title="${escapeHtml(label)}">${ICON_PROXY_STATUS}</span>`;
     }
   }
-  const shortTimezone = acc.timezone ? (acc.timezone.split("/").pop() ?? acc.timezone) : "";
-  const timezoneBadgeHtml = acc.timezone
-    ? `<span class="proxy-pill tz-pill" title="${tHtml("时区：{0}", escapeHtml(acc.timezone))}">${escapeHtml(shortTimezone)}</span>`
-    : "";
   const alertBadgeHtml = switching
     ? `<span class="loading-status-badge">${tHtml("加载中…")}</span>`
     : isLoggedOut
@@ -18078,12 +17798,8 @@ function renderAccountRowHtml(
     acc.autoAlias &&
     acc.alias === "已登录账号";
 
-  const lightweightBadgeHtml =
-    (acc.providerId === "hark" || acc.providerId === "muse") && acc.lightweightChat
-      ? `<span class="proxy-badge lightweight-pill" title="${tHtml("已开启原生轻量单聊")}">${tHtml("轻量")}</span>`
-      : "";
   const mobileBadgesInner = isMobile
-    ? [lightweightBadgeHtml, timezoneBadgeHtml, ipRiskBadgeHtml, alertBadgeHtml].filter(Boolean).join("")
+    ? [ipRiskBadgeHtml, alertBadgeHtml].filter(Boolean).join("")
     : "";
 
   return `
@@ -18098,7 +17814,7 @@ function renderAccountRowHtml(
           <div class="account-alias-row">
             <span class="account-alias" title="${escapeHtml(localizeAccountAlias(acc.alias))}">${escapeHtml(localizeAccountAlias(acc.alias))}</span>
             ${proxyBadgeHtml}
-            ${!isMobile ? `${lightweightBadgeHtml}${shortcutHint}${timezoneBadgeHtml}${ipRiskBadgeHtml}${alertBadgeHtml}` : ""}
+            ${!isMobile ? `${shortcutHint}${ipRiskBadgeHtml}${alertBadgeHtml}` : ""}
           </div>
           ${mobileBadgesInner ? `<div class="account-mobile-badges">${mobileBadgesInner}</div>` : ""}
           ${showManualAliasHint ? `<div class="alias-manual-hint"><span>${tHtml("未获取到邮箱")}</span><button class="inline-rename-link" data-provider-id="${escapeHtml(acc.providerId)}" data-rename-uuid="${escapeHtml(acc.uuid)}" type="button">${tHtml("手动改名")}</button></div>` : ""}
@@ -18114,9 +17830,6 @@ function renderAccountRowHtml(
           ` : ""}
       ${!isMobile ? `
             <button class="action-icon-btn ${switching ? "spinning" : ""}" data-provider-id="${escapeHtml(acc.providerId)}" data-reload-uuid="${escapeHtml(acc.uuid)}" title="${tHtml("强制刷新页面")}" type="button" ${switching ? "disabled" : ""}>${ICON_REFRESH}</button>
-          ` : ""}
-          ${(acc.providerId === "hark" || acc.providerId === "muse") && (acc.authState === "authenticated" || acc.lightweightChat) ? `
-            <button class="action-icon-btn lightweight-toggle-btn ${acc.lightweightChat ? "active" : ""}" data-provider-id="${escapeHtml(acc.providerId)}" data-toggle-lightweight-uuid="${escapeHtml(acc.uuid)}" data-lightweight-enabled="${acc.lightweightChat ? "1" : "0"}" title="${acc.lightweightChat ? t("当前为原生轻量单聊，点击切回网页端") : t("开启原生轻量单聊（省内存防遮挡）")}" aria-label="${tHtml("切换原生轻量单聊")}" type="button">${ICON_BOLT}</button>
           ` : ""}
           ${supportsCookieCopy ? `
             <button class="action-icon-btn copy-cookie-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-copy-cookie-uuid="${escapeHtml(acc.uuid)}" data-copy-label="${tHtml("复制 Cookie")}" aria-label="${tHtml("复制 Cookie")}" type="button">
@@ -18957,19 +18670,6 @@ function renderMobileMeTab(state: ManagerSnapshot): string {
           `
               : ""
           }
-          <button id="open-brain-mobile-btn" class="me-cell" type="button">
-            <span class="me-cell-icon">${ICON_BRAIN}</span>
-            <span class="me-cell-main">
-              <span class="me-cell-label">${tHtml("本机内置大脑")}</span>
-              <span class="me-cell-sub">${(() => {
-                const summary = getConfiguredLocalBrainSummary(state);
-                return summary
-                  ? escapeHtml(summary)
-                  : tHtml("仅当前手机生效，不覆盖电脑端大脑");
-              })()}</span>
-            </span>
-            <span class="me-cell-arrow">›</span>
-          </button>
           <button id="manage-external-agents-btn" class="me-cell" type="button">
             <span class="me-cell-icon">${ICON_USER_PLUS}</span>
             <span class="me-cell-main">
@@ -18985,15 +18685,6 @@ function renderMobileMeTab(state: ManagerSnapshot): string {
               <span class="me-cell-label">${tHtml("发起多账号群聊")}</span>
               <span class="me-cell-sub">${tHtml("多模型并行 / 评审 / A2A 接力")}</span>
             </span>
-            <span class="me-cell-arrow">›</span>
-          </button>
-          <button class="me-cell" type="button" data-open-broadcast-settings>
-            <span class="me-cell-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4 20-7z"/></svg></span>
-            <span class="me-cell-main">
-              <span class="me-cell-label">${tHtml("一键群发")}</span>
-              <span class="me-cell-sub">${tHtml("同时向指定渠道已登录账号发送消息")}</span>
-            </span>
-            <span class="me-cell-val">${state.accounts.filter((a) => BROADCAST_PROTOCOL_PROVIDERS.includes(a.providerId) && a.authState === "authenticated").length}</span>
             <span class="me-cell-arrow">›</span>
           </button>
           ${
@@ -19021,7 +18712,7 @@ function renderMobileMeTab(state: ManagerSnapshot): string {
             <span class="me-cell-icon">${ICON_SETTINGS}</span>
             <span class="me-cell-main">
               <span class="me-cell-label">${tHtml("应用设置")}</span>
-              <span class="me-cell-sub">${supportsPool ? t("自动审批 · 协议直连 · 代理池") : t("自动审批 · 协议直连")}</span>
+              <span class="me-cell-sub">${supportsPool ? t("外观 · 保活 · 代理池与诊断") : t("外观 · 保活与诊断")}</span>
             </span>
             <span class="me-cell-arrow">›</span>
           </button>
@@ -19166,8 +18857,8 @@ function usesNativeDirectStage(acc: AccountRecord | undefined): boolean {
   if (acc.providerId === "xiaodou") {
     return Boolean(acc.lightweightChat) || isMobilePlatform(snapshot?.platform);
   }
-  if (acc.authState !== "authenticated") return false;
-  return (acc.providerId === "hark" || acc.providerId === "muse") && Boolean(acc.lightweightChat);
+  // 极简防风控策略：Muse / Hark / ChatGPT / Copilot / Gemini 固定走原生独立 WebView，不再启用单聊协议直连
+  return false;
 }
 
 type DirectShellConfig = {
@@ -35306,7 +34997,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         supportsProxy && proxyPoolId ? currentModal.proxyPoolNodeIdDraft.trim() : undefined;
       const proxyUrl =
         supportsProxy && !proxyPoolId ? currentModal.proxyDraft.trim() : undefined;
-      const timezone = currentModal.timezoneDraft.trim();
+      const timezone = "";
 
       if (currentModal.kind === "add" && currentModal.batchMode) {
         const items = parseBatchCookieItems(
@@ -35493,12 +35184,12 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
           preventSleep: currentModal.preventSleep,
           telemetryEnabled: currentModal.telemetryEnabled,
           globalShortcut: currentModal.globalShortcut.trim(),
-          autoApprove: currentModal.autoApprove,
+          autoApprove: false,
           isolateSameProxyKeepAlive: currentModal.isolateSameProxyKeepAlive,
           sharedIpWarningEnabled: currentModal.sharedIpWarningEnabled,
           maxWarmDesktopViews: currentModal.maxWarmDesktopViews,
           idleReclaimMins: currentModal.idleReclaimMins,
-          silentSyncIntervalMins: currentModal.silentSyncIntervalMins,
+          silentSyncIntervalMins: 0,
           enableProtocolTransport: currentModal.enableProtocolTransport,
           uiZoomPercent: currentModal.uiZoomPercent,
           replyNotificationEnabled: currentModal.replyNotificationEnabled,
@@ -35521,7 +35212,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
           translationTargetLang: currentModal.translationTargetLang,
           translationSecondaryLang: currentModal.translationSecondaryLang,
           translationMuseUuids: currentModal.translationMuseUuids,
-          museVideoAutoSwitchEnabled: currentModal.museVideoAutoSwitchEnabled,
+          museVideoAutoSwitchEnabled: false,
           museDirectIncludeHistory: currentModal.museDirectIncludeHistory,
           museVideoSwitchScope: currentModal.museVideoSwitchScope,
           museVideoSwitchGroup: currentModal.museVideoSwitchGroup,
@@ -35906,7 +35597,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
           id: currentModal.poolId,
           name: currentModal.nameDraft.trim(),
           rawProxies: lines,
-          timezone: currentModal.timezoneDraft.trim() || null,
+          timezone: null,
           accountKeys: currentModal.selectedAccounts,
           subscriptionUrl: currentModal.subUrlDraft.trim() || null,
           nodeFilter: currentModal.subFilterDraft.trim() || null,

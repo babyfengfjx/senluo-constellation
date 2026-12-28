@@ -4612,7 +4612,7 @@ pub fn run() {
               let mgr_inner = Arc::clone(&mgr_for_resize);
               tauri::async_runtime::spawn(async move {
                 mgr_inner.recompute_desktop_bounds(&app_inner).await;
-                mgr_inner.trigger_silent_sync(&app_inner, false).await;
+                // 极简防风控模式：切回窗口不再自动静默扫号，仅按需同步云端元数据
                 mgr_inner.trigger_cloud_pull_on_resume(&app_inner, 60_000);
               });
             }
