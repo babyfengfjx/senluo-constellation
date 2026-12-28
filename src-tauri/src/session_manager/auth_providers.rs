@@ -660,14 +660,19 @@ impl SessionManager {
       })
       .unwrap_or_else(|| "google".to_string());
 
-    let proxy_url = {
+    let proxy_res = {
       let locked = self.inner.lock().await;
       locked
         .store
         .accounts
         .iter()
         .find(|a| a.provider_id.is_hark() && a.uuid == uuid)
-        .and_then(|acc| Self::resolve_account_effective_proxy(&locked.store, acc).ok().flatten())
+        .map(|acc| Self::resolve_account_effective_proxy(&locked.store, acc))
+    };
+    let proxy_url = match proxy_res {
+      Some(Ok(p)) => p,
+      Some(Err(_)) => return,
+      None => None,
     };
 
     let mgr_cb = Arc::clone(self);
@@ -2543,9 +2548,12 @@ impl SessionManager {
         )
       });
 
+      #[cfg(not(windows))]
       if let Some(ref tz) = timezone {
         builder = builder.initialization_script(platform::build_timezone_override_init_js(tz));
       }
+      #[cfg(windows)]
+      let _ = &timezone;
 
       #[cfg(target_os = "macos")]
       {

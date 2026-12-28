@@ -3504,7 +3504,7 @@ fn build_qr_http_client(proxy_url: Option<&url::Url>) -> Result<reqwest::Client,
     let effective = crate::proxy_bridge::resolve_local_http_proxy(upstream)?;
     let proxy = reqwest::Proxy::all(effective.as_str())
       .map_err(|e| format!("构造扫码代理失败: {e}"))?;
-    builder = builder.proxy(proxy);
+    builder = builder.no_proxy().proxy(proxy);
   }
   builder
     .build()

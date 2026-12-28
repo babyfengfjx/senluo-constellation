@@ -598,6 +598,16 @@ function resolveProxyPoolTestProviderId(
 }
 
 async function refreshProxyHealth(providerId: ProviderId): Promise<void> {
+  // 严风控站点禁止在启动/切 Tab 时自动用 Rust 假 Safari UA 连发 HEAD/GET 扫首页，保留手动「测速查IP」
+  if (
+    providerId === "muse" ||
+    providerId === "hark" ||
+    providerId === "chatgpt" ||
+    providerId === "copilot" ||
+    providerId === "gemini"
+  ) {
+    return;
+  }
   if (proxyHealthInFlight) return;
   proxyHealthInFlight = true;
   try {

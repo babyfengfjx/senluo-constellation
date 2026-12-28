@@ -2237,9 +2237,16 @@ pub(super) const DOM_PAINT_READY_JS: &str = r#"(() => {
     }
 
     if (!domReady) {
+      if (isMuse || isHark || host === 'chatgpt.com' || host.endsWith('.chatgpt.com') || host === 'copilot.microsoft.com' || host === 'gemini.google.com') {
+        return false;
+      }
       window.__maamReadySince = 0;
       window.__maamReadyFrames = 0;
       return false;
+    }
+
+    if (isMuse || isHark || host === 'chatgpt.com' || host.endsWith('.chatgpt.com') || host === 'copilot.microsoft.com' || host === 'gemini.google.com') {
+      return true;
     }
 
     if (!window.__maamReadySince) {
@@ -2269,6 +2276,61 @@ pub(super) const DOM_PAINT_READY_JS: &str = r#"(() => {
 #[cfg(desktop)]
 pub(super) const IDENTITY_PROBE_JS: &str = r#"(() => {
   try {
+    const _strictHost = (location.hostname || '').toLowerCase();
+    const _strictPath = (location.pathname || '').toLowerCase();
+    const _isStrictPureHost =
+      _strictHost === 'muse.ai' || _strictHost.endsWith('.muse.ai') ||
+      _strictHost === 'app.hark.com' || _strictHost.endsWith('.hark.com') ||
+      _strictHost === 'chatgpt.com' || _strictHost.endsWith('.chatgpt.com') ||
+      _strictHost === 'copilot.microsoft.com' || _strictHost.endsWith('.copilot.microsoft.com') ||
+      _strictHost === 'gemini.google.com';
+    if (_isStrictPureHost) {
+      // 严风控站点零侵入只读 DOM 探针：不写任何 window.__maam*、不读 cookie/localStorage/sessionStorage、不创建 canvas、不发合成 fetch
+      const vis = (el) => {
+        if (!el || !el.isConnected) return false;
+        const r = el.getBoundingClientRect();
+        if (r.width < 12 || r.height < 12) return false;
+        try {
+          const st = getComputedStyle(el);
+          return st.display !== 'none' && st.visibility !== 'hidden' && st.opacity !== '0';
+        } catch (_) {
+          return true;
+        }
+      };
+      const hasComposer = Array.from(document.querySelectorAll('textarea, [contenteditable="true"], [role="textbox"]')).some((el) => {
+        if (!vis(el)) return false;
+        const t = (el.getAttribute('type') || '').toLowerCase();
+        if (t === 'email' || t === 'password' || t === 'tel') return false;
+        const n = ((el.getAttribute('name') || '') + ' ' + (el.getAttribute('placeholder') || '') + ' ' + (el.getAttribute('aria-label') || '')).toLowerCase();
+        if (/email|password|phone|code|otp|search|搜索|邮箱|密码|手机|验证码/.test(n)) return false;
+        return el.getBoundingClientRect().width >= 100;
+      });
+      const out = (auth, loggedOut, pageError = '') => JSON.stringify({
+        auth, loggedOut, staleSession: false, pageError, pageDiag: '',
+        typed: '', email: '', displayName: '', avatar: '',
+        quotaText: '', quotaPct: null, quotaDetail: null, pendingHotkey: null
+      });
+      if (_strictHost.endsWith('muse.ai') && /^\/blocked\b/.test(_strictPath)) {
+        return out(false, false, '账号需安全验证或受限，请在右侧处理');
+      }
+      if (hasComposer) return out(true, false);
+      const hasLoginInput = Array.from(document.querySelectorAll('input')).some((el) => {
+        if (!vis(el)) return false;
+        const t = (el.getAttribute('type') || 'text').toLowerCase();
+        if (t === 'password' || t === 'email' || t === 'tel') return true;
+        const n = ((el.getAttribute('name') || '') + ' ' + (el.getAttribute('placeholder') || '') + ' ' + (el.getAttribute('aria-label') || '')).toLowerCase();
+        return /email|password|phone|verification|otp|手机号|邮箱|密码|验证码/.test(n);
+      });
+      const bodyTxt = (document.body && document.body.innerText) || '';
+      if (hasLoginInput || /登录或创建账户|登录\s*Muse|Log in to Muse|Log in or sign up|Sign in to|Continue with Google|Continue with email|手机号或邮箱/i.test(bodyTxt)) {
+        return out(false, true);
+      }
+      if (document.readyState !== 'complete') return out(false, false);
+      if (/(?:^|\n)\s*(?:出错了|Something went wrong|Application Error|应用出错)\s*(?:\n|$)/.test(bodyTxt)) {
+        return out(false, false, '页面出错，请检查代理或稍后刷新');
+      }
+      return out(false, false);
+    }
     const pendingHotkey = window.__maamPendingHotkey || null;
     window.__maamPendingHotkey = null;
     document.querySelectorAll('input').forEach((el) => {

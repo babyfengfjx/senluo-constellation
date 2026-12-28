@@ -64,6 +64,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.webkit.ProxyConfig
 import androidx.webkit.ProxyController
+import androidx.webkit.UserAgentMetadata
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
@@ -709,11 +710,98 @@ class AccountWebActivity : AppCompatActivity(), AccountSessionHost {
             "doc", "docx", "xls", "xlsx", "ppt", "pptx", "apk",
         )
 
+        internal fun isStrictAntibotProvider(providerId: String): Boolean {
+            return providerId == "muse" ||
+                providerId == "hark" ||
+                providerId == "chatgpt" ||
+                providerId == "copilot" ||
+                providerId == "gemini"
+        }
+
         internal fun sanitizeAndroidUserAgent(raw: String): String {
             return raw
                 .replace("; wv)", ")")
                 .replace(Regex("""Version/\d+(?:\.\d+)*\s+"""), "")
         }
+
+        internal fun suppressRequestedWithHeader(settings: WebSettings) {
+            runCatching {
+                if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
+                    WebSettingsCompat.setRequestedWithHeaderOriginAllowList(settings, emptySet())
+                }
+            }
+        }
+
+        internal fun syncCleanUserAgentMetadata(settings: WebSettings) {
+            runCatching {
+                if (!WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA)) return
+                val current = WebSettingsCompat.getUserAgentMetadata(settings)
+                val updatedBrands = current.brandVersionList.map { bv ->
+                    if (bv.brand.contains("WebView", ignoreCase = true)) {
+                        UserAgentMetadata.BrandVersion.Builder()
+                            .setBrand("Google Chrome")
+                            .setMajorVersion(bv.majorVersion)
+                            .setFullVersion(bv.fullVersion)
+                            .build()
+                    } else {
+                        bv
+                    }
+                }
+                val nextMeta = UserAgentMetadata.Builder(current)
+                    .setBrandVersionList(updatedBrands)
+                    .build()
+                WebSettingsCompat.setUserAgentMetadata(settings, nextMeta)
+            }
+        }
+
+        /**
+         * 严风控站点（Muse / Hark / ChatGPT / Copilot / Gemini）专用零侵入只读 DOM 探针：
+         * 不注入 QUOTA_HOOK / BLOB_DOWNLOAD / TURBOPACK，不写任何 window.__maam* 或 storage，
+         * 不创建 canvas 读屏，不发合成 /api/auth/check 请求。
+         */
+        internal const val STRICT_IDENTITY_PROBE_SCRIPT = """
+            (() => {
+              try {
+                const vis = (el) => {
+                  if (!el || !el.isConnected) return false;
+                  const r = el.getBoundingClientRect();
+                  if (r.width < 12 || r.height < 12) return false;
+                  try {
+                    const st = getComputedStyle(el);
+                    return st.display !== 'none' && st.visibility !== 'hidden' && st.opacity !== '0';
+                  } catch (_) {
+                    return true;
+                  }
+                };
+                const hasComposer = Array.from(document.querySelectorAll('textarea, [contenteditable="true"], [role="textbox"]')).some((el) => {
+                  if (!vis(el)) return false;
+                  const t = (el.getAttribute('type') || '').toLowerCase();
+                  if (t === 'email' || t === 'password' || t === 'tel') return false;
+                  const n = ((el.getAttribute('name') || '') + ' ' + (el.getAttribute('placeholder') || '') + ' ' + (el.getAttribute('aria-label') || '')).toLowerCase();
+                  if (/email|password|phone|code|otp|search|搜索|邮箱|密码|手机|验证码/.test(n)) return false;
+                  return el.getBoundingClientRect().width >= 100;
+                });
+                const out = (auth, loggedOut) => JSON.stringify({
+                  auth, loggedOut, typed: '', email: '', avatar: '', quotaText: '', quotaPct: -1, quotaDetail: ''
+                });
+                if (hasComposer) return out(true, false);
+                const hasLoginInput = Array.from(document.querySelectorAll('input')).some((el) => {
+                  if (!vis(el)) return false;
+                  const t = (el.getAttribute('type') || 'text').toLowerCase();
+                  if (t === 'password' || t === 'email' || t === 'tel') return true;
+                  const n = ((el.getAttribute('name') || '') + ' ' + (el.getAttribute('placeholder') || '') + ' ' + (el.getAttribute('aria-label') || '')).toLowerCase();
+                  return /email|password|phone|verification|otp|手机号|邮箱|密码|验证码/.test(n);
+                });
+                const bodyTxt = (document.body && document.body.innerText) || '';
+                if (hasLoginInput || /登录或创建账户|登录\s*Muse|Log in to Muse|Log in or sign up|Sign in to|Continue with Google|Continue with email|手机号或邮箱/i.test(bodyTxt)) {
+                  return out(false, true);
+                }
+                return out(false, false);
+              } catch (_) {
+                return JSON.stringify({ auth: false, loggedOut: false, typed: '', email: '', avatar: '', quotaText: '', quotaPct: -1, quotaDetail: '' });
+              }
+            })();
+        """
 
         internal fun parseContentDispositionFilename(header: String?): String? {
             if (header.isNullOrBlank()) return null
@@ -2451,6 +2539,9 @@ class AccountWebActivity : AppCompatActivity(), AccountSessionHost {
     )
 
     private fun buildProbeScript(spec: AndroidAccountSessionSpec): String {
+        if (isStrictAntibotProvider(spec.providerId)) {
+            return STRICT_IDENTITY_PROBE_SCRIPT
+        }
         val isCustom = spec.providerId != "muse" && spec.providerId != "hark"
         if (!isCustom) return IDENTITY_PROBE_SCRIPT
         val customHost = runCatching { Uri.parse(spec.entryUrl).host?.lowercase().orEmpty() }.getOrDefault("")
@@ -2772,33 +2863,35 @@ class AccountWebActivity : AppCompatActivity(), AccountSessionHost {
                 domStorageEnabled = true
                 databaseEnabled = true
                 setSupportMultipleWindows(supportMultipleWindows)
+                val isStrict = isStrictAntibotProvider(spec.providerId)
                 javaScriptCanOpenWindowsAutomatically = false
                 allowFileAccess = false
                 allowContentAccess = false
                 mediaPlaybackRequiresUserGesture = false
                 useWideViewPort = true
                 loadWithOverviewMode = true
-                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                mixedContentMode = if (isStrict) WebSettings.MIXED_CONTENT_NEVER_ALLOW else WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                 val cleanUa = sanitizeAndroidUserAgent(userAgentString)
                 if (cleanUa != userAgentString) {
                     userAgentString = cleanUa
                 }
+                suppressRequestedWithHeader(this)
+                syncCleanUserAgentMetadata(this)
             }
+            val isStrict = isStrictAntibotProvider(spec.providerId)
             val dark = isDarkUi()
             applySingleWebViewDarkMode(wv, dark)
-            if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            if (!isStrict && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
                 runCatching {
                     WebViewCompat.addDocumentStartJavaScript(wv, buildDarkModeInitScript(dark), setOf("*"))
                 }
             }
-            if (!isPopup && spec.providerId != "muse" && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            if (!isPopup && !isStrict && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
                 runCatching {
                     WebViewCompat.addDocumentStartJavaScript(
                         wv,
                         QUOTA_HOOK_INIT_SCRIPT,
                         setOf(
-                            "https://app.hark.com",
-                            "https://*.hark.com",
                             "https://cue.im",
                             "https://*.cue.im",
                             "https://manus.im",
@@ -2807,7 +2900,7 @@ class AccountWebActivity : AppCompatActivity(), AccountSessionHost {
                     )
                 }
             }
-            if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            if (!isStrict && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
                 runCatching {
                     WebViewCompat.addDocumentStartJavaScript(wv, BLOB_DOWNLOAD_INIT_SCRIPT, setOf("*"))
                 }
@@ -2824,9 +2917,12 @@ class AccountWebActivity : AppCompatActivity(), AccountSessionHost {
                 }
             }
         }
-        wv.addJavascriptInterface(blobBridge, ANDROID_DOWNLOAD_BRIDGE_NAME)
-        if (!isPopup) {
-            wv.addJavascriptInterface(desktopBridge, "__senluoDesktop")
+        val isStrictBridge = isStrictAntibotProvider(spec.providerId)
+        if (!isStrictBridge) {
+            wv.addJavascriptInterface(blobBridge, ANDROID_DOWNLOAD_BRIDGE_NAME)
+            if (!isPopup) {
+                wv.addJavascriptInterface(desktopBridge, "__senluoDesktop")
+            }
         }
         wv.setDownloadListener(DownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
             handleDownloadRequest(wv, spec, url, userAgent, contentDisposition, mimeType, isPopup)

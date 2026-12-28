@@ -648,7 +648,10 @@ class AccountWebOverlayHost(
                 if (isOverlayVisible && !isDestroyedFlag) {
                     applyImmersiveSystemBars(isDarkUi())
                     val spec = currentSpec
-                    if (spec != null && !spec.proxyUrl.isNullOrBlank() && AccountWebActivity.proxyOwner?.get() !== this) {
+                    val cleanedSpecProxy = spec?.proxyUrl?.trim()?.trimEnd('/').orEmpty()
+                    if (spec != null && cleanedSpecProxy.isNotEmpty() &&
+                        (appliedProxyUrl != cleanedSpecProxy || AccountWebActivity.proxyOwner?.get() !== this)
+                    ) {
                         applyAndroidProxyIfNeeded(spec) {}
                     }
                     mainWebView?.onResume()
@@ -1060,16 +1063,18 @@ class AccountWebOverlayHost(
             destroySingleWebView(sameLiveEntry.view)
         }
 
-        // Muse 同出口 IP 隔离：若同代理/直连下有其他驻留中的 Muse 页面，打开新号前先释放旧号，避免同 IP 多号并发触发风控
-        if (spec.providerId == "muse") {
-            val sameProxyMuseKeys = hotPages.entries
-                .filter { (k, e) -> k != key && k.first == "muse" && e.proxyUrl == cleanedProxy }
-                .map { it.key }
-            for (evictKey in sameProxyMuseKeys) {
-                val evicted = hotPages.remove(evictKey)
-                if (evicted != null && evicted.view !== mainWebView) {
-                    destroySingleWebView(evicted.view)
-                }
+        // Android ProxyController 是进程全局生效的：
+        // 1) 切到不同代理（或代理 ↔ 直连）前，必须先销毁所有 proxyUrl 不同的驻留页面，彻底杜绝串 IP 与真实 IP 泄漏；
+        // 2) 对 Muse 额外维持同出口 IP 只保活当前 1 号。
+        val evictKeys = hotPages.entries
+            .filter { (k, e) ->
+                k != key && (e.proxyUrl != cleanedProxy || (spec.providerId == "muse" && k.first == "muse" && e.proxyUrl == cleanedProxy))
+            }
+            .map { it.key }
+        for (evictKey in evictKeys) {
+            val evicted = hotPages.remove(evictKey)
+            if (evicted != null && evicted.view !== mainWebView) {
+                destroySingleWebView(evicted.view)
             }
         }
 
@@ -1096,7 +1101,9 @@ class AccountWebOverlayHost(
             }
             if (sameLiveEntry.darkApplied != dark) {
                 applySingleWebViewDarkMode(wv, dark)
-                runCatching { wv.evaluateJavascript(AccountWebActivity.buildDarkModeInitScriptStatic(dark), null) }
+                if (!AccountWebActivity.isStrictAntibotProvider(spec.providerId)) {
+                    runCatching { wv.evaluateJavascript(AccountWebActivity.buildDarkModeInitScriptStatic(dark), null) }
+                }
                 sameLiveEntry.darkApplied = dark
             }
             if (wv.parent !== mainWebContainer) {
@@ -1341,11 +1348,16 @@ class AccountWebOverlayHost(
 
             override fun onPageFinished(view: WebView, url: String?) {
                 val activeSpec = activeSpecByView[view] ?: return
-                runCatching { view.evaluateJavascript(AccountWebActivity.buildDarkModeInitScriptStatic(isDarkUi()), null) }
-                runCatching { view.evaluateJavascript(AccountWebActivity.BLOB_DOWNLOAD_INIT_SCRIPT, null) }
+                val isStrict = AccountWebActivity.isStrictAntibotProvider(activeSpec.providerId)
+                if (!isStrict) {
+                    runCatching { view.evaluateJavascript(AccountWebActivity.buildDarkModeInitScriptStatic(isDarkUi()), null) }
+                    runCatching { view.evaluateJavascript(AccountWebActivity.BLOB_DOWNLOAD_INIT_SCRIPT, null) }
+                }
                 snapshotLegacyVaultIfNeeded(activeSpec, url)
-                activeSpec.desktopBridgeScript?.takeIf { it.isNotBlank() }?.let { bridgeJs ->
-                    runCatching { view.evaluateJavascript(bridgeJs, null) }
+                if (!isStrict) {
+                    activeSpec.desktopBridgeScript?.takeIf { it.isNotBlank() }?.let { bridgeJs ->
+                        runCatching { view.evaluateJavascript(bridgeJs, null) }
+                    }
                 }
                 if (bgReadyWaiters.containsKey(view)) {
                     completeBgWaiters(view, true, url ?: view.url ?: activeSpec.entryUrl, null)
@@ -1888,16 +1900,33 @@ class AccountWebOverlayHost(
         }
     }
 
+    private fun evictAllProxiedHotPages() {
+        val proxiedKeys = hotPages.entries
+            .filter { (_, e) -> e.proxyUrl.isNotBlank() }
+            .map { it.key }
+        for (k in proxiedKeys) {
+            val evicted = hotPages.remove(k)
+            if (evicted != null && evicted.view !== mainWebView) {
+                destroySingleWebView(evicted.view)
+            }
+        }
+    }
+
     override fun closeAndFinishFromManager(keepPage: Boolean) {
         if (isDestroyedFlag) return
-        parkOrReleaseActiveView(keepPage = keepPage)
+        val activeHasProxy = !currentSpec?.proxyUrl.isNullOrBlank()
+        // 带代理的页面在清除全局 ProxyController 前必须释放，防止后台活页立刻裸奔回手机真实 IP
+        parkOrReleaseActiveView(keepPage = keepPage && !activeHasProxy)
+        evictAllProxiedHotPages()
         clearAndroidProxyOverride()
         hideOverlaySurface()
     }
 
     private fun returnToAccountList() {
         val spec = currentSpec
-        parkOrReleaseActiveView(keepPage = true)
+        val activeHasProxy = !spec?.proxyUrl.isNullOrBlank()
+        parkOrReleaseActiveView(keepPage = !activeHasProxy)
+        evictAllProxiedHotPages()
         clearAndroidProxyOverride()
         hideOverlaySurface()
         if (spec != null) {
@@ -1928,14 +1957,19 @@ class AccountWebOverlayHost(
             val updated = HashSet<WebView>()
             for (entry in hotPages.values) {
                 applySingleWebViewDarkMode(entry.view, dark)
-                runCatching { entry.view.evaluateJavascript(script, null) }
+                if (!AccountWebActivity.isStrictAntibotProvider(entry.key.first)) {
+                    runCatching { entry.view.evaluateJavascript(script, null) }
+                }
                 entry.darkApplied = dark
                 updated.add(entry.view)
             }
+            val currentIsStrict = currentSpec?.let { AccountWebActivity.isStrictAntibotProvider(it.providerId) } ?: false
             listOfNotNull(mainWebView, popupWebView).forEach { wv ->
                 if (updated.add(wv)) {
                     applySingleWebViewDarkMode(wv, dark)
-                    runCatching { wv.evaluateJavascript(script, null) }
+                    if (!currentIsStrict) {
+                        runCatching { wv.evaluateJavascript(script, null) }
+                    }
                 }
             }
             if (isOverlayVisible) {
@@ -1987,6 +2021,9 @@ class AccountWebOverlayHost(
     }
 
     private fun buildProbeScript(spec: AndroidAccountSessionSpec): String {
+        if (AccountWebActivity.isStrictAntibotProvider(spec.providerId)) {
+            return AccountWebActivity.STRICT_IDENTITY_PROBE_SCRIPT
+        }
         val isCustom = spec.providerId != "muse" && spec.providerId != "hark"
         if (!isCustom) return AccountWebActivity.IDENTITY_PROBE_SCRIPT
         val customHost = runCatching { Uri.parse(spec.entryUrl).host?.lowercase().orEmpty() }.getOrDefault("")
@@ -2161,6 +2198,7 @@ class AccountWebOverlayHost(
             cm.setAcceptCookie(true)
             cm.setAcceptThirdPartyCookies(wv, true)
         }
+        val isStrict = AccountWebActivity.isStrictAntibotProvider(spec.providerId)
         if (applyInitialSettings) {
             wv.settings.apply {
                 javaScriptEnabled = true
@@ -2174,27 +2212,27 @@ class AccountWebOverlayHost(
                 mediaPlaybackRequiresUserGesture = false
                 useWideViewPort = true
                 loadWithOverviewMode = true
-                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                mixedContentMode = if (isStrict) WebSettings.MIXED_CONTENT_NEVER_ALLOW else WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                 val cleanUa = AccountWebActivity.sanitizeAndroidUserAgent(userAgentString)
                 if (cleanUa != userAgentString) {
                     userAgentString = cleanUa
                 }
+                AccountWebActivity.suppressRequestedWithHeader(this)
+                AccountWebActivity.syncCleanUserAgentMetadata(this)
             }
             val dark = isDarkUi()
             applySingleWebViewDarkMode(wv, dark)
-            if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            if (!isStrict && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
                 runCatching {
                     WebViewCompat.addDocumentStartJavaScript(wv, AccountWebActivity.buildDarkModeInitScriptStatic(dark), setOf("*"))
                 }
             }
-            if (!isPopup && spec.providerId != "muse" && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            if (!isPopup && !isStrict && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
                 runCatching {
                     WebViewCompat.addDocumentStartJavaScript(
                         wv,
                         AccountWebActivity.QUOTA_HOOK_INIT_SCRIPT,
                         setOf(
-                            "https://app.hark.com",
-                            "https://*.hark.com",
                             "https://cue.im",
                             "https://*.cue.im",
                             "https://manus.im",
@@ -2203,7 +2241,7 @@ class AccountWebOverlayHost(
                     )
                 }
             }
-            if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            if (!isStrict && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
                 runCatching {
                     WebViewCompat.addDocumentStartJavaScript(wv, AccountWebActivity.BLOB_DOWNLOAD_INIT_SCRIPT, setOf("*"))
                 }
@@ -2216,9 +2254,11 @@ class AccountWebOverlayHost(
                 }
             }
         }
-        wv.addJavascriptInterface(blobBridge, AccountWebActivity.ANDROID_DOWNLOAD_BRIDGE_NAME)
-        if (!isPopup && spec.providerId != "muse") {
-            wv.addJavascriptInterface(desktopBridge, "__senluoDesktop")
+        if (!isStrict) {
+            wv.addJavascriptInterface(blobBridge, AccountWebActivity.ANDROID_DOWNLOAD_BRIDGE_NAME)
+            if (!isPopup) {
+                wv.addJavascriptInterface(desktopBridge, "__senluoDesktop")
+            }
         }
         wv.setDownloadListener(DownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
             val activeSpec = if (isPopup) currentSpec else activeSpecByView[wv]
@@ -2256,6 +2296,8 @@ class AccountWebOverlayHost(
             runCatching { request.deny() }
             return
         }
+        // 带独立代理时禁止自动放行音视频权限（避免 Chromium 关闭 mDNS 混淆导致 WebRTC 暴露内网/真实 IP）
+        val blockMediaForProxy = !spec.proxyUrl.isNullOrBlank()
         val originTrusted = AccountSessionCoordinator.hostMatchesAllowed(request.origin, spec.allowedHosts)
         val requested = request.resources ?: emptyArray()
         val targetResources = ArrayList<String>()
@@ -2264,7 +2306,7 @@ class AccountWebOverlayHost(
                 PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID -> targetResources.add(res)
                 PermissionRequest.RESOURCE_AUDIO_CAPTURE,
                 PermissionRequest.RESOURCE_VIDEO_CAPTURE -> {
-                    if (originTrusted) targetResources.add(res)
+                    if (originTrusted && !blockMediaForProxy) targetResources.add(res)
                 }
             }
         }

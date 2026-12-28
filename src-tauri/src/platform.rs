@@ -762,10 +762,20 @@ pub fn format_account_proxy(proxy: &url::Url) -> String {
 #[cfg(windows)]
 pub const WINDOWS_DEFAULT_ACCOUNT_BROWSER_ARGS: &str =
   "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
+   --force-webrtc-ip-handling-policy=disable_non_proxied_udp \
    --disable-background-timer-throttling \
    --disable-renderer-backgrounding \
    --disable-backgrounding-occluded-windows \
    --autoplay-policy=no-user-gesture-required \
+   --disk-cache-size=33554432 --media-cache-size=16777216";
+
+/// 严风控站点（Muse / ChatGPT / Gemini / Copilot / Hark）专用纯净参数：
+/// 1) 强制禁止 WebRTC 非代理 UDP 直连，防止真实公网/内网 IP 泄漏；
+/// 2) 保留浏览器正常的后台节流行为，不附加自动化特征参数。
+#[cfg(windows)]
+pub const WINDOWS_STRICT_ACCOUNT_BROWSER_ARGS: &str =
+  "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
+   --force-webrtc-ip-handling-policy=disable_non_proxied_udp \
    --disk-cache-size=33554432 --media-cache-size=16777216";
 
 #[cfg(windows)]
@@ -782,12 +792,28 @@ pub fn with_windows_account_proxy(
   proxy: Option<&url::Url>,
   app_id: &str,
 ) -> Result<tauri::webview::WebviewBuilder<tauri::Wry>, String> {
+  with_windows_account_proxy_with_mode(builder, proxy, app_id, false)
+}
+
+#[cfg(windows)]
+pub fn with_windows_account_proxy_with_mode(
+  builder: tauri::webview::WebviewBuilder<tauri::Wry>,
+  proxy: Option<&url::Url>,
+  app_id: &str,
+  strict_pure_mode: bool,
+) -> Result<tauri::webview::WebviewBuilder<tauri::Wry>, String> {
+  let base_args = if strict_pure_mode {
+    WINDOWS_STRICT_ACCOUNT_BROWSER_ARGS
+  } else {
+    WINDOWS_DEFAULT_ACCOUNT_BROWSER_ARGS
+  };
   let Some(proxy) = proxy else {
-    return Ok(builder.additional_browser_args(WINDOWS_DEFAULT_ACCOUNT_BROWSER_ARGS));
+    return Ok(builder.additional_browser_args(base_args));
   };
   check_windows_proxy_overrides(app_id)?;
   let effective = crate::proxy_bridge::resolve_local_http_proxy(proxy)?;
-  Ok(builder.additional_browser_args(&windows_proxy_browser_args(&effective)))
+  let full_args = format!("{base_args} --proxy-server={}", format_account_proxy(&effective));
+  Ok(builder.additional_browser_args(&full_args))
 }
 
 #[cfg(windows)]

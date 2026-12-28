@@ -33,7 +33,6 @@ impl SessionManager {
             && !acc.lightweight_chat
             && !member_key.provider_id.is_cue()
             && !member_key.provider_id.is_xiaodou()
-            && !member_key.provider_id.is_muse()
             && !member_key.provider_id.is_gemini()
           {
             Err(if cfg!(not(desktop)) {
@@ -625,14 +624,16 @@ impl SessionManager {
         if next_cookie.trim().is_empty() {
           continue;
         }
-        let next_proxy = {
+        let Some(next_proxy) = ({
           let locked = self.inner.lock().await;
           locked
             .store
             .accounts
             .iter()
             .find(|a| a.provider_id == next_key.provider_id && a.uuid == next_key.uuid)
-            .and_then(|a| Self::resolve_account_effective_proxy(&locked.store, a).ok().flatten())
+            .and_then(|a| Self::resolve_account_effective_proxy(&locked.store, a).ok())
+        }) else {
+          continue;
         };
         switch_count = switch_count.saturating_add(1);
         let switch_msg = match limit_kind {
@@ -2454,24 +2455,30 @@ impl SessionManager {
               })
               .unwrap_or_default();
             let base_key = base_account_key(member_key);
-            let proxy_url = {
+            let proxy_res = {
               let locked = self.inner.lock().await;
               Self::find_group_member_account_locked(&locked, member_key)
-                .and_then(|acc| Self::resolve_account_effective_proxy(&locked.store, acc).ok().flatten())
+                .map(|acc| Self::resolve_account_effective_proxy(&locked.store, acc))
             };
-            let cookie_header = self
-              .read_protocol_cookie_header_for_key(app, &base_key)
-              .await
-              .unwrap_or_default();
-            let (clean_text, cached_media) = self
-              .process_reply_text_and_media(
-                final_text,
-                collected_media,
-                &base_key.provider_id,
-                proxy_url.as_ref(),
-                &cookie_header,
-              )
-              .await;
+            let (clean_text, cached_media) = if let Some(Err(_)) = proxy_res {
+              // 代理未就绪时阻止媒体下载直连泄漏真实 IP 与 Cookie
+              (final_text, Vec::new())
+            } else {
+              let proxy_url = proxy_res.and_then(|r| r.ok()).flatten();
+              let cookie_header = self
+                .read_protocol_cookie_header_for_key(app, &base_key)
+                .await
+                .unwrap_or_default();
+              self
+                .process_reply_text_and_media(
+                  final_text,
+                  collected_media,
+                  &base_key.provider_id,
+                  proxy_url.as_ref(),
+                  &cookie_header,
+                )
+                .await
+            };
             if !cached_media.is_empty() {
               self
                 .update_group_message_media(app, group_id, msg_id, cached_media)
@@ -2954,24 +2961,30 @@ impl SessionManager {
       (acc, spec, resolved_proxy, app_data_dir, view_id)
     };
 
-    // 若账号配置了独立代理，串行占用 Android 进程级 ProxyController，避免与其他代理账号串线；
-    // 无独立代理的直连账号全并发执行。
-    let _proxy_guard = if resolved_proxy_url.is_some() {
-      Some(Arc::clone(&self.android_proxy_webview_mutex).lock_owned().await)
-    } else {
-      None
-    };
+    // Android 进程级 ProxyController 是全局的：所有 WebView 群聊轮次（含直连与代理）统一串行持锁，
+    // 彻底避免直连成员 clearProxyOverride() 冲掉正在进行的代理成员导致真实 IP 泄漏！
+    let _proxy_guard = Arc::clone(&self.android_proxy_webview_mutex).lock_owned().await;
 
-    let mut timezone_init_script = Self::build_mobile_session_init_script(
-      account.timezone.as_deref(),
-      self.auto_approve.load(Ordering::SeqCst),
-    );
-    let mobile_profile_dir = app_data_dir.join("profiles").join(&account.uuid);
-    if let Some(ls_restore_js) = Self::build_local_storage_restore_js(&mobile_profile_dir) {
-      timezone_init_script = Some(match timezone_init_script {
-        Some(existing) if !existing.trim().is_empty() => format!("{existing}\n{ls_restore_js}"),
-        _ => ls_restore_js,
-      });
+    let mut timezone_init_script = if account.provider_id.is_muse() {
+      account
+        .timezone
+        .as_deref()
+        .map(platform::build_timezone_override_init_js)
+        .filter(|s| !s.trim().is_empty())
+    } else {
+      Self::build_mobile_session_init_script(
+        account.timezone.as_deref(),
+        self.auto_approve.load(Ordering::SeqCst),
+      )
+    };
+    if !account.provider_id.is_muse() {
+      let mobile_profile_dir = app_data_dir.join("profiles").join(&account.uuid);
+      if let Some(ls_restore_js) = Self::build_local_storage_restore_js(&mobile_profile_dir) {
+        timezone_init_script = Some(match timezone_init_script {
+          Some(existing) if !existing.trim().is_empty() => format!("{existing}\n{ls_restore_js}"),
+          _ => ls_restore_js,
+        });
+      }
     }
 
     let provider_id_str = account.provider_id.as_str().to_string();
@@ -3353,24 +3366,29 @@ impl SessionManager {
             })
             .unwrap_or_default();
           let base_key = base_account_key(member_key);
-          let proxy_url_opt = {
+          let proxy_res = {
             let locked = self.inner.lock().await;
             Self::find_group_member_account_locked(&locked, member_key)
-              .and_then(|acc| Self::resolve_account_effective_proxy(&locked.store, acc).ok().flatten())
+              .map(|acc| Self::resolve_account_effective_proxy(&locked.store, acc))
           };
-          let cookie_header = self
-            .read_protocol_cookie_header_for_key(app, &base_key)
-            .await
-            .unwrap_or_default();
-          let (clean_text, cached_media) = self
-            .process_reply_text_and_media(
-              final_text,
-              collected_media,
-              &base_key.provider_id,
-              proxy_url_opt.as_ref(),
-              &cookie_header,
-            )
-            .await;
+          let (clean_text, cached_media) = if let Some(Err(_)) = proxy_res {
+            (final_text, Vec::new())
+          } else {
+            let proxy_url_opt = proxy_res.and_then(|r| r.ok()).flatten();
+            let cookie_header = self
+              .read_protocol_cookie_header_for_key(app, &base_key)
+              .await
+              .unwrap_or_default();
+            self
+              .process_reply_text_and_media(
+                final_text,
+                collected_media,
+                &base_key.provider_id,
+                proxy_url_opt.as_ref(),
+                &cookie_header,
+              )
+              .await
+          };
           let media_count = cached_media.len();
           if !cached_media.is_empty() {
             self

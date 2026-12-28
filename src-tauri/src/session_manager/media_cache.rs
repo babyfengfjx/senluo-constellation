@@ -1664,9 +1664,8 @@ impl SessionManager {
           .find(|a| a.provider_id == pid && a.uuid == uid)
           .cloned()
         {
-          proxy_url = Self::resolve_account_effective_proxy(&locked.store, &acc)
-            .ok()
-            .flatten();
+          // 代理未就绪时 fail-closed 返回错误，绝不回退直连暴露真实 IP 与 Cookie
+          proxy_url = Self::resolve_account_effective_proxy(&locked.store, &acc)?;
           base_key = Some(base_account_key(&AccountKey {
             provider_id: pid,
             uuid: uid.to_string(),

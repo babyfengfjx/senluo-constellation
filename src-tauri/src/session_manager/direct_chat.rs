@@ -59,7 +59,7 @@ impl SessionManager {
     let acc = store.accounts.iter().find(|a| {
       a.provider_id == pid && a.uuid == norm_uuid && a.auth_state != AuthState::LoggedOut
     })?;
-    let proxy_url = Self::resolve_account_effective_proxy(store, acc).ok().flatten();
+    let proxy_url = Self::resolve_account_effective_proxy(store, acc).ok()?;
     let timezone = acc.timezone.clone().or_else(|| {
       acc.proxy_pool_id.as_deref().and_then(|pool_id| {
         store
@@ -715,10 +715,7 @@ impl SessionManager {
     allow_cold_spawn: bool,
     persist_and_emit: bool,
   ) -> bool {
-    if !(key.provider_id.is_hark()
-      || key.provider_id.is_xiaodou()
-      || key.provider_id.is_dot())
-    {
+    if !(key.provider_id.is_xiaodou() || key.provider_id.is_dot()) {
       return false;
     }
     let (proxy_url, profile_dir, bound_thread_url) = {
@@ -840,9 +837,7 @@ impl SessionManager {
         .filter(|a| {
           a.auth_state == AuthState::Authenticated
             && !a.lightweight_chat
-            && (a.provider_id.is_hark()
-              || a.provider_id.is_xiaodou()
-              || a.provider_id.is_dot())
+            && (a.provider_id.is_xiaodou() || a.provider_id.is_dot())
         })
         .map(|a| AccountKey {
           provider_id: a.provider_id.clone(),
@@ -3629,14 +3624,17 @@ impl SessionManager {
                 muse_res = resolved_muse;
                 continue;
               }
-              let next_proxy = {
+              let Some(next_proxy) = ({
                 let locked = mgr.inner.lock().await;
                 locked
                   .store
                   .accounts
                   .iter()
                   .find(|a| a.provider_id == next_key.provider_id && a.uuid == next_key.uuid)
-                  .and_then(|a| SessionManager::resolve_account_effective_proxy(&locked.store, a).ok().flatten())
+                  .and_then(|a| SessionManager::resolve_account_effective_proxy(&locked.store, a).ok())
+              }) else {
+                muse_res = resolved_muse;
+                continue;
               };
               switch_count = switch_count.saturating_add(1);
               let switch_msg = match limit_kind {

@@ -32,7 +32,7 @@ impl SessionManager {
 
     let missing_accounts: Vec<AccountRecord> = {
       let mut locked = self.inner.lock().await;
-      let next_extra: Vec<(AccountKey, f64, f64, f64, f64, Option<f64>)> = parsed_entries
+      let mut next_extra: Vec<(AccountKey, f64, f64, f64, f64, Option<f64>)> = parsed_entries
         .iter()
         .filter(|(k, ..)| {
           locked
@@ -43,6 +43,20 @@ impl SessionManager {
         })
         .cloned()
         .collect();
+      // Muse 强制同出口 IP 隔离：分屏模式也禁止同时打开共用同一出口 IP 的多个 Muse 账号
+      let mut occupied_muse_groups: HashSet<(ProviderId, String)> = HashSet::new();
+      if let Some(ref slot) = locked.active_slot {
+        if slot.account_key.provider_id.is_muse() {
+          occupied_muse_groups.insert(Self::proxy_group_for_key(&locked, &slot.account_key));
+        }
+      }
+      next_extra.retain(|(k, ..)| {
+        if !k.provider_id.is_muse() {
+          return true;
+        }
+        let g = Self::proxy_group_for_key(&locked, k);
+        occupied_muse_groups.insert(g)
+      });
       locked.desktop_extra_webviews = next_extra.clone();
       locked.desktop_extra_blocked = hidden;
       self.sync_visible_extra_view_ids(&locked);
@@ -679,11 +693,8 @@ impl SessionManager {
           .filter(|a| {
             a.auth_state == AuthState::Authenticated
               && a.lightweight_chat
-              && (a.provider_id.is_hark()
-                || a.provider_id.is_muse()
-                || a.provider_id.is_xiaodou()
-                || a.provider_id.is_dot()
-                || a.provider_id.is_gemini())
+              && !Self::is_strict_antibot_provider(&a.provider_id)
+              && (a.provider_id.is_xiaodou() || a.provider_id.is_dot())
           })
           .map(|a| AccountKey {
             provider_id: a.provider_id.clone(),
@@ -747,7 +758,7 @@ impl SessionManager {
           .warm_pool
           .iter()
           .filter(|(k, entry)| {
-            !k.provider_id.is_muse()
+            !Self::is_strict_antibot_provider(&k.provider_id)
               && (force || !entry.suspended.load(Ordering::SeqCst))
               && (force || !isolate_same_proxy || active_key.as_ref() == Some(*k))
           })
@@ -897,11 +908,8 @@ impl SessionManager {
             .filter(|a| {
               a.auth_state == AuthState::Authenticated
                 && a.lightweight_chat
-                && (a.provider_id.is_hark()
-                  || a.provider_id.is_muse()
-                  || a.provider_id.is_xiaodou()
-                  || a.provider_id.is_dot()
-                  || a.provider_id.is_gemini())
+                && !Self::is_strict_antibot_provider(&a.provider_id)
+                && (a.provider_id.is_xiaodou() || a.provider_id.is_dot())
             })
             .map(|a| AccountKey {
               provider_id: a.provider_id.clone(),
@@ -2175,7 +2183,9 @@ impl SessionManager {
     let app_for_popup_dl = app.clone();
     let pending_for_popup_dl = Arc::clone(&pending_downloads);
 
-    let is_muse_pure_mode = key_for_load.provider_id.is_muse();
+    // 严风控站点（Muse / Hark / ChatGPT / Copilot / Gemini）全面采用零侵入纯净浏览器模式：
+    // 不篡改 fetch/XHR/WS/rAF，不挂抓包/桥接/自动批准监听器，不禁用后台节流，不写入 localStorage 恢复脚本
+    let is_strict_pure_mode = Self::is_strict_antibot_provider(&key_for_load.provider_id);
     let proto_capture_active = self.protocol_capture.load(Ordering::SeqCst);
     #[allow(unused_mut)]
     let mut builder = tauri::webview::WebviewBuilder::new(
@@ -2186,7 +2196,7 @@ impl SessionManager {
     .zoom_hotkeys_enabled(true)
     .focused(false);
 
-    if !is_muse_pure_mode {
+    if !is_strict_pure_mode {
       builder = builder
         .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
         .initialization_script(&format!(
@@ -2208,19 +2218,15 @@ impl SessionManager {
         ))
         .initialization_script(BACKGROUND_RAF_INIT_JS)
         .initialization_script(crate::site_adapters::NET_HOOK_INIT_JS)
-        .initialization_script(PROTOCOL_CAPTURE_INIT_JS);
-    }
-
-    if !is_muse_pure_mode {
-      builder = builder.initialization_script(desktop_bridge_js.to_string());
+        .initialization_script(PROTOCOL_CAPTURE_INIT_JS)
+        .initialization_script(desktop_bridge_js.to_string());
     }
 
     builder = builder
       .initialization_script(external_links_script)
       .initialization_script(
         r#"(() => {
-        if (window !== window.top || window.__senluoImmersiveKeyHooked) return;
-        window.__senluoImmersiveKeyHooked = true;
+        if (window !== window.top) return;
         window.addEventListener('keydown', (ev) => {
           if (ev.key === 'F11' && !ev.ctrlKey && !ev.altKey && !ev.metaKey) {
             ev.preventDefault();
@@ -2231,7 +2237,7 @@ impl SessionManager {
       })();"#,
       );
 
-    if !is_muse_pure_mode {
+    if !is_strict_pure_mode {
       if let Some(ls_restore_js) = Self::build_local_storage_restore_js(profile_dir) {
         builder = builder.initialization_script(ls_restore_js);
       }
@@ -2445,7 +2451,7 @@ impl SessionManager {
       let popup_pending_dl = Arc::clone(&pending_for_popup_dl);
       let popup_tz_js = popup_timezone_js.clone();
 
-      let popup_is_muse = key_for_popup.provider_id.is_muse();
+      let popup_is_strict = Self::is_strict_antibot_provider(&key_for_popup.provider_id);
       let mut popup_builder = tauri::WebviewWindowBuilder::new(
         &app_for_popup,
         &popup_label,
@@ -2453,7 +2459,7 @@ impl SessionManager {
       )
       .disable_drag_drop_handler()
       .window_features(features);
-      if !popup_is_muse {
+      if !popup_is_strict {
         let popup_auto_approve_js = format!(
           "window.__maamAutoApprove = {};",
           if mgr_for_popup.auto_approve.load(Ordering::SeqCst) {
@@ -2469,11 +2475,15 @@ impl SessionManager {
             WEBVIEW_AUTO_APPROVE_WATCHER_JS,
           ));
       }
+      // Windows 端禁止在弹窗注入可被识破的 JS Date.prototype 时区覆写（避免在 Meta/Google/Apple 认证弹窗暴露指纹）
+      #[cfg(not(windows))]
       let popup_builder = if let Some(ref tz_script) = popup_tz_js {
         popup_builder.initialization_script(tz_script)
       } else {
         popup_builder
       };
+      #[cfg(windows)]
+      let _ = &popup_tz_js;
       #[cfg(target_os = "macos")]
       let popup_builder = popup_builder.user_agent(
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15",
@@ -2502,7 +2512,7 @@ impl SessionManager {
         if let tauri::webview::PageLoadEvent::Finished = payload.event() {
           if let Some(win) = app_popup_load.get_webview_window(&popup_label_for_load) {
             let sync_js = format!(
-              "(() => {{ try {{ window.__maamAutoApprove = {}; if (typeof window.__maamSyncAutoApproveWatcher === 'function') window.__maamSyncAutoApproveWatcher(); if (window.__maamAutoApprove && typeof window.__maamScanAutoApprove === 'function') window.__maamScanAutoApprove(); }} catch (_) {{}} }})()",
+              "(() => {{ try {{ if (typeof window.__maamSyncAutoApproveWatcher === 'function') {{ window.__maamAutoApprove = {}; window.__maamSyncAutoApproveWatcher(); if (window.__maamAutoApprove && typeof window.__maamScanAutoApprove === 'function') window.__maamScanAutoApprove(); }} }} catch (_) {{}} }})()",
               if mgr_popup_load.auto_approve.load(Ordering::SeqCst) {
                 "true"
               } else {
@@ -2634,7 +2644,7 @@ impl SessionManager {
         }
         tauri::webview::PageLoadEvent::Finished => {
           let sync_auto_js = format!(
-            "(() => {{ try {{ window.__maamAutoApprove = {}; if (typeof window.__maamSyncAutoApproveWatcher === 'function') window.__maamSyncAutoApproveWatcher(); if (window.__maamAutoApprove && typeof window.__maamScanAutoApprove === 'function') window.__maamScanAutoApprove(); }} catch (_) {{}} }})()",
+            "(() => {{ try {{ if (typeof window.__maamSyncAutoApproveWatcher === 'function') {{ window.__maamAutoApprove = {}; window.__maamSyncAutoApproveWatcher(); if (window.__maamAutoApprove && typeof window.__maamScanAutoApprove === 'function') window.__maamScanAutoApprove(); }} }} catch (_) {{}} }})()",
             if mgr_for_load.auto_approve.load(Ordering::SeqCst) {
               "true"
             } else {
@@ -2817,7 +2827,12 @@ impl SessionManager {
         if !alive_flag.load(Ordering::SeqCst) {
           return Err("该账号页面已关闭".to_string());
         }
-        platform::with_windows_account_proxy(build(), proxy_url.as_ref(), &app.config().identifier)
+        platform::with_windows_account_proxy_with_mode(
+          build(),
+          proxy_url.as_ref(),
+          &app.config().identifier,
+          Self::is_strict_antibot_provider(&key.provider_id),
+        )
       },
     ).await?;
     #[cfg(not(windows))]
@@ -3855,8 +3870,13 @@ impl SessionManager {
       let Some(uuid) = normalize_uuid(raw_uuid) else {
         return Ok(());
       };
-      // Muse 禁止悬停/后台预热，仅在用户主动点击切换时按需加载
-      if provider_id.is_external() || provider_id.is_muse() || provider_id.is_cue() || provider_id.is_xiaodou() || provider_id.is_dot() || provider_id.is_gemini() {
+      // 严风控站点（Muse / Hark / ChatGPT / Copilot / Gemini）全面禁止悬停与后台预热
+      if provider_id.is_external()
+        || Self::is_strict_antibot_provider(&provider_id)
+        || provider_id.is_cue()
+        || provider_id.is_xiaodou()
+        || provider_id.is_dot()
+      {
         return Ok(());
       }
       if !resolve_provider(&provider_id).is_some_and(|s| s.info.enabled) {
@@ -3939,8 +3959,13 @@ impl SessionManager {
             HashSet::new()
           };
           let is_eligible_cold = |a: &&AccountRecord| {
-            // Muse 不再后台自动预热，仅用户主动点击时按需加载，避免多号同 IP 并发触发 Meta 风控
-            if a.provider_id.is_muse() || a.provider_id.is_cue() || a.provider_id.is_xiaodou() || a.provider_id.is_dot() || a.provider_id.is_gemini() || a.lightweight_chat {
+            // 严风控站点不再后台自动预热，仅用户主动点击时按需加载
+            if Self::is_strict_antibot_provider(&a.provider_id)
+              || a.provider_id.is_cue()
+              || a.provider_id.is_xiaodou()
+              || a.provider_id.is_dot()
+              || a.lightweight_chat
+            {
               return false;
             }
             if !resolve_provider(&a.provider_id).is_some_and(|s| s.info.enabled) {
@@ -4140,8 +4165,9 @@ impl SessionManager {
       (spec, target_entry_url, resolved_mobile_proxy, desktop_bridge_script)
     };
 
-    // Muse 移动端采用零侵入纯净模式：不注入自动授权监听脚本，仅按需保留用户显式设置的时区
-    let mut timezone_init_script = if account.provider_id.is_muse() {
+    // 严风控站点移动端采用零侵入纯净模式：不注入自动授权监听与 localStorage 恢复脚本，仅按需保留显式时区
+    let is_mobile_strict = Self::is_strict_antibot_provider(&account.provider_id);
+    let mut timezone_init_script = if is_mobile_strict {
       account
         .timezone
         .as_deref()
@@ -4153,7 +4179,7 @@ impl SessionManager {
         self.auto_approve.load(Ordering::SeqCst),
       )
     };
-    if !account.provider_id.is_muse() {
+    if !is_mobile_strict {
       let mobile_profile_dir = {
         let locked = self.inner.lock().await;
         locked.app_data_dir.join("profiles").join(&account.uuid)
@@ -4646,13 +4672,14 @@ impl SessionManager {
                 let acc = locked.store.accounts.iter().find(|a| {
                   a.provider_id == slot.account_key.provider_id && a.uuid == slot.account_key.uuid
                 })?;
-                let eff = Self::resolve_account_effective_proxy(&locked.store, acc)
-                  .ok()
-                  .flatten();
-                let resolved = eff
-                  .as_ref()
-                  .and_then(|u| crate::proxy_bridge::resolve_local_http_proxy(u).ok())
-                  .map(|u| platform::format_account_proxy(&u));
+                // 代理未就绪时 fail-closed，绝不把活跃代理清空为 None 泄漏真实 IP
+                let eff = Self::resolve_account_effective_proxy(&locked.store, acc).ok()?;
+                let resolved = match eff {
+                  Some(ref u) => Some(platform::format_account_proxy(
+                    &crate::proxy_bridge::resolve_local_http_proxy(u).ok()?,
+                  )),
+                  None => None,
+                };
                 Some((slot.switch_seq, resolved))
               })
             };
@@ -6237,7 +6264,8 @@ impl SessionManager {
           let _ = crate::platform::mobile::close_active_session(app, next_seq).await;
         }
       }
-      if became_authenticated && key.provider_id.is_muse() && view_instance_id > 0 {
+      // Muse 防风控：登录成功后不再用 Rust reqwest 后台偷发 fetch_account_status 协议请求
+      if false && became_authenticated && key.provider_id.is_muse() && view_instance_id > 0 {
         let mgr_muse = Arc::clone(self);
         let app_muse = app.clone();
         let key_muse = key.clone();

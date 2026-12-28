@@ -676,7 +676,7 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
                     }
                 }
                 val ret = JSObject().apply {
-                    put("multiProfileSupported", true)
+                    put("multiProfileSupported", hasMultiProfile)
                     put("profileNames", profiles)
                 }
                 invoke.resolve(ret)

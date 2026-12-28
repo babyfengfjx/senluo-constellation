@@ -1485,11 +1485,11 @@ impl SessionManager {
               }
             }
           }
+          // 若已固定绑定的节点从代理池中移除/禁用，保留原节点 ID 让代理层 fail-closed 报错，
+          // 绝不静默清空回退为随机哈希到其他 IP 导致串号
           if let Some(ref pinned_id) = acc.proxy_pool_node_id {
             if !node_exists_in_pool(pinned_id) {
-              acc.proxy_pool_node_id = None;
               changed = true;
-              modified_fields = true;
             }
           }
           if !changed && prev_dynamic_rotating.is_some_and(|prev| prev != dynamic_rotating) {
@@ -2063,8 +2063,9 @@ impl SessionManager {
       {
         if let Some(chained) = crate::singbox_sidecar::get_chained_account_proxy(&acc.uuid) {
           unique_proxies.insert(chained.to_string());
-          continue;
         }
+        // 中转链路尚未就绪时直接跳过，绝不绕过中转直连落地代理暴露真实 IP
+        continue;
       }
       if let Some(p) = acc.proxy_url.as_deref() {
         let resolved = platform::resolve_proxy_url_template_with_session(

@@ -1094,6 +1094,7 @@ impl SessionManager {
             existing.avatar_url = incoming.avatar_url;
           }
           if incoming.lightweight_chat
+            && !existing.provider_id.is_muse()
             && !existing.provider_id.is_dot()
             && !existing.provider_id.is_gemini()
             && !existing.provider_id.is_xiaodou()
@@ -3513,10 +3514,12 @@ impl SessionManager {
       }
     };
 
-    #[cfg(any(windows, target_os = "linux"))]
-    let mut cold_fill_budget: usize = 1;
     for acc in &payload.accounts {
       if acc.auth_state == AuthState::LoggedOut {
+        continue;
+      }
+      // Muse 严禁通过自动推送补齐循环回填或上传 Cookie（也不得拉起隐藏 WebView2 读冷号）
+      if acc.provider_id.is_muse() {
         continue;
       }
       let key_str = format!("{}:{}", acc.provider_id.as_str(), acc.uuid);
@@ -3553,29 +3556,27 @@ impl SessionManager {
         payload.account_cookies.insert(key_str, specs);
         continue;
       }
+      // 不在后台自动同步循环中偷偷启动隐藏 WebView2 进程读取冷账号 Cookie
       #[cfg(any(windows, target_os = "linux"))]
-      if cold_fill_budget > 0 {
-        if let Some(spec) = resolve_provider(&acc.provider_id) {
-          if spec.info.enabled {
-            cold_fill_budget -= 1;
-            let key = AccountKey {
-              provider_id: acc.provider_id.clone(),
-              uuid: acc.uuid.clone(),
-            };
-            if let Ok(specs) = self
-              .read_windows_cookie_specs_for_hosts_with_spawn(app, &key, spec.cookie_hosts(), true)
-              .await
-            {
-              if !specs.is_empty() {
-                {
-                  let mut cache = self
-                    .sync_cookie_cache
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
-                  cache.insert(key_str.clone(), specs.clone());
-                }
-                payload.account_cookies.insert(key_str, specs);
+      if let Some(spec) = resolve_provider(&acc.provider_id) {
+        if spec.info.enabled && !Self::is_strict_antibot_provider(&acc.provider_id) {
+          let key = AccountKey {
+            provider_id: acc.provider_id.clone(),
+            uuid: acc.uuid.clone(),
+          };
+          if let Ok(specs) = self
+            .read_windows_cookie_specs_for_hosts_with_spawn(app, &key, spec.cookie_hosts(), false)
+            .await
+          {
+            if !specs.is_empty() {
+              {
+                let mut cache = self
+                  .sync_cookie_cache
+                  .lock()
+                  .unwrap_or_else(|e| e.into_inner());
+                cache.insert(key_str.clone(), specs.clone());
               }
+              payload.account_cookies.insert(key_str, specs);
             }
           }
         }

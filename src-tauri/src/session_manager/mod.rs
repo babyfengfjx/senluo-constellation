@@ -1772,6 +1772,10 @@ impl SessionManager {
             let mut seen_vis = HashSet::new();
             let mut list = Vec::new();
             let mut push_vis = |raw_k: &AccountKey| {
+              let _ = raw_k;
+              // Muse 零侵入防风控模式：禁用后台定时 eval 扫描审核横幅
+              return;
+              #[allow(unreachable_code)]
               let bk = base_account_key(raw_k);
               if !bk.provider_id.is_muse() || !seen_vis.insert(bk.clone()) {
                 return;
@@ -1840,6 +1844,10 @@ impl SessionManager {
             .unwrap_or_default();
 
           let mut push_muse_target = |key: &AccountKey, require_webview: bool| {
+            // Muse 防风控：彻底禁用后台自动批准线程调用 protocol_muse 轮询 muse.ai / hatch.metaaivm.com
+            let _ = (key, require_webview);
+            return;
+            #[allow(unreachable_code)]
             let base = base_account_key(key);
             if !base.provider_id.is_muse() || !seen.insert(base.clone()) {
               return;
@@ -1981,7 +1989,8 @@ impl SessionManager {
           } else {
             std::time::Duration::from_secs(60)
           };
-          let cold_due = last_cold_muse_sweep
+          // Muse 防风控：彻底禁用每 60s 冷扫 6 个未打开 Muse 账号的后台 protocol_muse 轮询
+          let cold_due = false && last_cold_muse_sweep
             .map(|ts| ts.elapsed() >= cold_interval)
             .unwrap_or(true);
           if cold_due {
@@ -2265,6 +2274,9 @@ impl SessionManager {
             !locked.desktop_extra_blocked && !locked.desktop_extra_webviews.is_empty();
           let mut out = Vec::new();
           for (key, entry) in &locked.warm_pool {
+            if Self::is_strict_antibot_provider(&key.provider_id) {
+              continue;
+            }
             if !entry.paint_ready || entry.suspended.load(Ordering::SeqCst) {
               continue;
             }
@@ -3616,18 +3628,8 @@ impl SessionManager {
       }
     });
 
-    {
-      let mgr_gemini = Arc::clone(self);
-      let app_gemini = app.clone();
-      tauri::async_runtime::spawn(async move {
-        let mut interval = tokio::time::interval(tokio::time::Duration::from_secs(540));
-        interval.tick().await;
-        loop {
-          interval.tick().await;
-          mgr_gemini.run_gemini_keepalive_tick(&app_gemini).await;
-        }
-      });
-    }
+    // 禁用 9 分钟常驻 Google RotateCookies 后台轮询，降低 Google 异常会话风控风险
+    let _ = (self, app);
 
     #[cfg(desktop)]
     {
@@ -3954,6 +3956,15 @@ impl SessionManager {
       .any(|k| *k != *key && Self::proxy_group_for_key(locked, k) == target_group)
   }
 
+  pub(super) fn is_strict_antibot_provider(provider_id: &ProviderId) -> bool {
+    let pid = provider_id.as_str();
+    provider_id.is_muse()
+      || provider_id.is_hark()
+      || provider_id.is_gemini()
+      || pid == "chatgpt"
+      || pid == "copilot"
+  }
+
   #[cfg(desktop)]
   fn evict_same_proxy_group_warm_entries(
     app: &AppHandle,
@@ -3974,10 +3985,15 @@ impl SessionManager {
       })
       .cloned()
       .collect();
-    for victim in victims {
-      if let Some(entry) = locked.warm_pool.remove(&victim) {
+    for victim in &victims {
+      if let Some(entry) = locked.warm_pool.remove(victim) {
         Self::close_warm_entry(app, entry);
       }
+    }
+    if !victims.is_empty() {
+      locked
+        .desktop_extra_webviews
+        .retain(|(ek, ..)| !victims.contains(ek));
     }
   }
 
@@ -4143,12 +4159,14 @@ impl SessionManager {
       let isolate_same_proxy = locked.store.settings.isolate_same_proxy_keep_alive;
       let mut closed_any = false;
 
-      if isolate_same_proxy {
+      // 除用户手动开启同代理隔离外，对 Muse 始终强制执行同出口 IP 去重
+      {
         let mut all_entries: Vec<(AccountKey, u64)> = locked
           .warm_pool
           .iter()
           .filter(|(k, entry)| {
-            entry.paint_ready
+            (isolate_same_proxy || k.provider_id.is_muse())
+              && entry.paint_ready
               && locked.active_slot.as_ref().map(|s| &s.account_key) != Some(*k)
               && !locked.desktop_extra_webviews.iter().any(|(ek, ..)| ek == *k)
               && locked.in_flight_group_members.get(*k).copied().unwrap_or(0) == 0
@@ -4459,11 +4477,13 @@ impl SessionManager {
     if let Some(wv) = app.get_webview(&entry.webview_label) {
       #[cfg(windows)]
       platform::resume_windows_webview(&wv);
-      let sync_js = format!(
-        "(() => {{ try {{ window.__maamAutoApprove = {}; if (typeof window.__maamSyncAutoApproveWatcher === 'function') window.__maamSyncAutoApproveWatcher(); if (window.__maamAutoApprove && typeof window.__maamScanAutoApprove === 'function') window.__maamScanAutoApprove(); }} catch (_) {{}} }})()",
-        if auto_approve { "true" } else { "false" }
-      );
-      let _ = wv.eval(&sync_js);
+      if !Self::is_strict_antibot_provider(&entry.account_key.provider_id) {
+        let sync_js = format!(
+          "(() => {{ try {{ window.__maamAutoApprove = {}; if (typeof window.__maamSyncAutoApproveWatcher === 'function') window.__maamSyncAutoApproveWatcher(); if (window.__maamAutoApprove && typeof window.__maamScanAutoApprove === 'function') window.__maamScanAutoApprove(); }} catch (_) {{}} }})()",
+          if auto_approve { "true" } else { "false" }
+        );
+        let _ = wv.eval(&sync_js);
+      }
     }
     entry.probe_notify.notify_one();
   }
@@ -4821,9 +4841,9 @@ impl SessionManager {
           if locked.store.pending_cleanup.contains(&key) {
             return None;
           }
-          let proxy = Self::resolve_account_effective_proxy(&locked.store, a)
-            .ok()
-            .flatten();
+          let Ok(proxy) = Self::resolve_account_effective_proxy(&locked.store, a) else {
+            return None;
+          };
           let pdir = locked.app_data_dir.join("profiles").join(&a.uuid);
           Some((key, proxy, pdir))
         })
@@ -4943,9 +4963,9 @@ impl SessionManager {
           if recently_tried {
             return None;
           }
-          let proxy = Self::resolve_account_effective_proxy(&locked.store, a)
-            .ok()
-            .flatten();
+          let Ok(proxy) = Self::resolve_account_effective_proxy(&locked.store, a) else {
+            return None;
+          };
           Some((key, a.alias.clone(), proxy, exp))
         })
         .collect()
@@ -4958,7 +4978,8 @@ impl SessionManager {
       let Some(spec) = resolve_provider(&key.provider_id) else {
         continue;
       };
-      let Ok(cookie_header) = self.read_protocol_cookie_header_for_key(app, &key).await else {
+      // 不在后台偷偷拉起隐藏 WebView2 读冷账号 Cookie，仅使用缓存或已驻留热池
+      let Ok(cookie_header) = self.read_protocol_cookie_header_no_spawn(app, &key).await else {
         continue;
       };
       if cookie_header.trim().is_empty() {
