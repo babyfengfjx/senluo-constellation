@@ -292,6 +292,16 @@ final class AccountSessionCoordinator {
     vc?.revealCommittedSession(switchSeq: spec.switchSeq, viewInstanceId: spec.viewInstanceId, title: title)
   }
 
+  func updateActiveProxy(switchSeq: UInt64, proxyUrl: String?) {
+    lock.lock()
+    let cur = activeSpec
+    let vc = controllerRef
+    let valid = cur != nil && latestSwitchSeq == switchSeq && cur?.switchSeq == switchSeq
+    lock.unlock()
+    guard valid else { return }
+    vc?.applyUpdatedProxyUrl(proxyUrl)
+  }
+
   func invalidateAndClose(_ nextSeq: UInt64) -> AccountWebViewController? {
     lock.lock()
     defer { lock.unlock() }
@@ -614,6 +624,44 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
 """#
 
   var currentMainWebView: WKWebView? { mainWebView }
+
+  func applyUpdatedProxyUrl(_ proxyUrl: String?) {
+    guard #available(iOS 17.0, *) else { return }
+    let normalized = proxyUrl?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let nextVal = (normalized?.isEmpty == false) ? normalized : nil
+    let prevVal = currentSpec.proxyUrl?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let cleanPrev = (prevVal?.isEmpty == false) ? prevVal : nil
+    if nextVal == cleanPrev {
+      return
+    }
+    let old = currentSpec
+    currentSpec = MobileAccountSessionSpec(
+      providerId: old.providerId,
+      providerName: old.providerName,
+      uuid: old.uuid,
+      alias: old.alias,
+      autoAlias: old.autoAlias,
+      entryUrl: old.entryUrl,
+      allowedHosts: old.allowedHosts,
+      proxyUrl: nextVal,
+      timezone: old.timezone,
+      timezoneInitScript: old.timezoneInitScript,
+      switchSeq: old.switchSeq,
+      viewInstanceId: old.viewInstanceId,
+      isColdStart: old.isColdStart,
+      desktopBridgeScript: old.desktopBridgeScript
+    )
+    guard let wv = mainWebView else { return }
+    if let raw = nextVal, let cfg = Self.buildHttpConnectProxyConfig(raw: raw) {
+      wv.configuration.websiteDataStore.proxyConfigurations = [cfg]
+    } else if nextVal == nil {
+      wv.configuration.websiteDataStore.proxyConfigurations = []
+    }
+    let curUrl = wv.url?.absoluteString ?? ""
+    if (curUrl.isEmpty || curUrl == "about:blank"), let entry = URL(string: currentSpec.entryUrl) {
+      wv.load(URLRequest(url: entry))
+    }
+  }
 
   private static var safariUserAgent: String {
     if UIDevice.current.userInterfaceIdiom == .pad {

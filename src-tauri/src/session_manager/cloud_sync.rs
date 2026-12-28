@@ -378,6 +378,7 @@ impl SessionManager {
             translation_secondary_lang: Some(s.translation_secondary_lang.clone()),
             translation_muse_uuids: s.translation_muse_uuids.clone(),
             muse_video_auto_switch_enabled: Some(s.muse_video_auto_switch_enabled),
+            muse_direct_include_history: Some(s.muse_direct_include_history),
             muse_video_switch_scope: Some(s.muse_video_switch_scope.clone()),
             muse_video_switch_group: s.muse_video_switch_group.clone(),
             muse_video_cooldown_hours: Some(s.muse_video_cooldown_hours),
@@ -447,7 +448,7 @@ impl SessionManager {
         }
       }
 
-      #[cfg(windows)]
+      #[cfg(any(windows, target_os = "linux"))]
       {
         let key = AccountKey {
           provider_id: acc.provider_id.clone(),
@@ -509,7 +510,7 @@ impl SessionManager {
         }
       }
 
-      #[cfg(not(any(target_os = "macos", windows, mobile)))]
+      #[cfg(not(any(target_os = "macos", windows, target_os = "linux", mobile)))]
       {
         let _ = (app, &spec);
       }
@@ -993,13 +994,41 @@ impl SessionManager {
           {
             existing.created_at_ms = incoming.created_at_ms;
           }
-          let merged_cooldown = existing
-            .video_quota_cooldown_until_ms
-            .unwrap_or(0)
-            .max(incoming.video_quota_cooldown_until_ms.unwrap_or(0));
+          let existing_cd = existing.video_quota_cooldown_until_ms.unwrap_or(0);
+          let incoming_cd = incoming.video_quota_cooldown_until_ms.unwrap_or(0);
+          let merged_cooldown = existing_cd.max(incoming_cd);
           let now_ts = now_ms();
-          existing.video_quota_cooldown_until_ms =
-            if merged_cooldown > now_ts { Some(merged_cooldown) } else { None };
+          if merged_cooldown > now_ts {
+            existing.video_quota_cooldown_until_ms = Some(merged_cooldown);
+            if incoming_cd > existing_cd {
+              existing.video_quota_cooldown_kind = incoming
+                .video_quota_cooldown_kind
+                .clone()
+                .or(existing.video_quota_cooldown_kind.take());
+              existing.video_quota_cooldown_reason = incoming
+                .video_quota_cooldown_reason
+                .clone()
+                .or(existing.video_quota_cooldown_reason.take());
+              existing.video_quota_streak = existing.video_quota_streak.max(incoming.video_quota_streak);
+            }
+          } else {
+            existing.video_quota_cooldown_until_ms = None;
+            existing.video_quota_cooldown_kind = None;
+            existing.video_quota_cooldown_reason = None;
+            existing.video_quota_streak = 0;
+          }
+          let mut merged_vts = existing.video_completed_timestamps_ms.clone();
+          merged_vts.extend(incoming.video_completed_timestamps_ms.iter().copied());
+          let mut pruned_vts = crate::session_manager::accounts_proxy::prune_video_timestamps(&merged_vts, now_ts);
+          let mut deduped_vts: Vec<u64> = Vec::with_capacity(pruned_vts.len());
+          for ts in pruned_vts.drain(..) {
+            if deduped_vts.last().is_none_or(|&prev| ts.saturating_sub(prev) > 2000) {
+              deduped_vts.push(ts);
+            }
+          }
+          existing.video_completed_timestamps_ms = deduped_vts;
+          existing.video_observed_daily_cap =
+            existing.video_observed_daily_cap.or(incoming.video_observed_daily_cap);
           if include_proxy && platform::SUPPORTS_ACCOUNT_PROXY {
             let prev_proxy_state = (
               existing.proxy_url.clone(),
@@ -1667,6 +1696,9 @@ impl SessionManager {
             if let Some(v) = prefs.muse_video_auto_switch_enabled {
               s.muse_video_auto_switch_enabled = v;
             }
+            if let Some(v) = prefs.muse_direct_include_history {
+              s.muse_direct_include_history = v;
+            }
             if let Some(v) = prefs.muse_video_switch_scope.filter(|sc| {
               matches!(sc.as_str(), "same_group" | "specific_group" | "all")
             }) {
@@ -1896,7 +1928,7 @@ impl SessionManager {
           });
         }
       }
-      #[cfg(windows)]
+      #[cfg(any(windows, target_os = "linux"))]
       {
         let in_warm_pool = {
           let locked = self.inner.lock().await;
@@ -3454,7 +3486,7 @@ impl SessionManager {
       }
     };
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     let mut cold_fill_budget: usize = 1;
     for acc in &payload.accounts {
       if acc.auth_state == AuthState::LoggedOut {
@@ -3494,7 +3526,7 @@ impl SessionManager {
         payload.account_cookies.insert(key_str, specs);
         continue;
       }
-      #[cfg(windows)]
+      #[cfg(any(windows, target_os = "linux"))]
       if cold_fill_budget > 0 {
         if let Some(spec) = resolve_provider(&acc.provider_id) {
           if spec.info.enabled {

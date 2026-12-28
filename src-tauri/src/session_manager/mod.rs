@@ -53,7 +53,9 @@ const LEFT_PANE_WIDTH: f64 = 340.0;
 const DESKTOP_WEBVIEW_TOP_OFFSET: f64 = 130.0;
 #[cfg(desktop)]
 const DESKTOP_RIGHT_DRAWER_WIDTH: f64 = 258.0;
-#[cfg(any(desktop, target_os = "android"))]
+#[cfg(windows)]
+const GROUP_MAX_CONCURRENT_WORKERS: usize = 2;
+#[cfg(any(all(desktop, not(windows)), target_os = "android"))]
 const GROUP_MAX_CONCURRENT_WORKERS: usize = 6;
 #[cfg(desktop)]
 const MAX_CONCURRENT_PREWARMS: usize = 3;
@@ -532,6 +534,8 @@ pub(crate) struct InnerState {
   #[cfg_attr(not(desktop), allow(dead_code))]
   desktop_drawer_open: bool,
   #[cfg_attr(not(desktop), allow(dead_code))]
+  desktop_resizing: bool,
+  #[cfg_attr(not(desktop), allow(dead_code))]
   desktop_left_pane_width: f64,
   #[cfg_attr(not(desktop), allow(dead_code))]
   desktop_top_offset: f64,
@@ -751,22 +755,43 @@ fn is_dangerous_protocol_approval(approval: &DirectApprovalRequest) -> bool {
   let hint = approval.display_hint.as_deref().unwrap_or("");
   let combined = format!("{} {}", approval.summary, hint);
   let cjk_terms = [
-    "删除",
-    "移除",
+    "删除账号",
+    "删除账户",
+    "删除文件",
+    "删除数据",
+    "删除记录",
+    "删除项目",
+    "永久删除",
+    "彻底删除",
+    "移除账号",
+    "移除账户",
+    "移除成员",
+    "清空数据",
+    "清空记录",
+    "清空列表",
     "注销",
-    "清空",
     "退出登录",
     "退出账户",
     "确认退出",
-    "支付",
-    "付款",
-    "购买",
-    "订阅",
+    "确认支付",
+    "确认付款",
+    "支付订单",
+    "立即付款",
+    "立即购买",
+    "确认购买",
+    "确认订阅",
+    "付费订阅",
+    "购买订阅",
     "充值",
     "转账",
-    "密码",
+    "输入密码",
+    "账号密码",
+    "账户密码",
+    "修改密码",
+    "重置密码",
     "更改邮箱",
-    "停用",
+    "停用账号",
+    "停用账户",
     "封禁",
     "银行卡",
     "信用卡",
@@ -776,8 +801,16 @@ fn is_dangerous_protocol_approval(approval: &DirectApprovalRequest) -> bool {
   }
   let lower = combined.to_ascii_lowercase();
   let ascii_terms = [
-    "delete",
-    "remove",
+    "delete account",
+    "delete my account",
+    "delete this file",
+    "delete file",
+    "delete permanently",
+    "permanently delete",
+    "delete data",
+    "delete database",
+    "remove account",
+    "remove user",
     "logout",
     "log out",
     "sign out",
@@ -785,10 +818,16 @@ fn is_dangerous_protocol_approval(approval: &DirectApprovalRequest) -> bool {
     "purchase",
     "billing",
     "checkout",
-    "subscribe",
-    "charge",
-    "transfer",
-    "password",
+    "confirm subscription",
+    "paid subscription",
+    "charge card",
+    "bank transfer",
+    "transfer money",
+    "wire transfer",
+    "account password",
+    "enter password",
+    "change password",
+    "reset password",
     "deactivate",
     "reset account",
     "cardfill",
@@ -1151,7 +1190,7 @@ pub struct SessionManager {
   group_worker_semaphore: Arc<tokio::sync::Semaphore>,
   #[cfg(target_os = "android")]
   android_proxy_webview_mutex: Arc<tokio::sync::Mutex<()>>,
-  #[cfg(windows)]
+  #[cfg(any(windows, target_os = "linux"))]
   windows_cookie_read_semaphore: Arc<tokio::sync::Semaphore>,
   protocol_cookie_read_lock: tokio::sync::Mutex<()>,
   windows_protocol_cookie_cache: std::sync::Mutex<HashMap<AccountKey, (String, u64)>>,
@@ -1318,6 +1357,8 @@ impl SessionManager {
     #[cfg(desktop)]
     let im_channels = crate::im_channel::ImChannelRuntime::new();
     let self_hosted_rt = crate::self_hosted_sync::SelfHostedRealtimeRuntime::new();
+    let initial_english = crate::welfare::detect_default_ui_english();
+    crate::welfare::set_ui_language(initial_english);
 
     Self {
       current_seq: Arc::new(AtomicU64::new(1)),
@@ -1333,7 +1374,7 @@ impl SessionManager {
       protocol_capture: AtomicBool::new(false),
       main_window_focused: AtomicBool::new(true),
       effective_dark: AtomicBool::new(false),
-      ui_english: AtomicBool::new(false),
+      ui_english: AtomicBool::new(initial_english),
       notification_seq: std::sync::atomic::AtomicI32::new(100),
       notification_targets: std::sync::Mutex::new(HashMap::new()),
       alerted_account_states: std::sync::Mutex::new(HashSet::new()),
@@ -1356,6 +1397,8 @@ impl SessionManager {
       #[cfg(target_os = "android")]
       android_proxy_webview_mutex: Arc::new(tokio::sync::Mutex::new(())),
       #[cfg(windows)]
+      windows_cookie_read_semaphore: Arc::new(tokio::sync::Semaphore::new(1)),
+      #[cfg(target_os = "linux")]
       windows_cookie_read_semaphore: Arc::new(tokio::sync::Semaphore::new(2)),
       protocol_cookie_read_lock: tokio::sync::Mutex::new(()),
       windows_protocol_cookie_cache: std::sync::Mutex::new(HashMap::new()),
@@ -1418,6 +1461,7 @@ impl SessionManager {
         notice: loaded.startup_notice,
         modal_active: false,
         desktop_drawer_open: false,
+        desktop_resizing: false,
         desktop_left_pane_width: LEFT_PANE_WIDTH,
         desktop_top_offset: DESKTOP_WEBVIEW_TOP_OFFSET,
         desktop_right_inset: 0.0,
@@ -1684,6 +1728,15 @@ impl SessionManager {
       let mut last_cold_muse_sweep: Option<std::time::Instant> = None;
       let mut cold_backoff: HashMap<AccountKey, (u32, std::time::Instant)> = HashMap::new();
       let mut cold_cursor: usize = 0;
+      #[cfg(desktop)]
+      let muse_review_probe_js = r#"(() => {
+  try {
+    if (typeof window.__maamMuseReviewBannerInfo !== 'function') return 'null';
+    return JSON.stringify(window.__maamMuseReviewBannerInfo());
+  } catch (_) {
+    return 'null';
+  }
+})()"#;
       loop {
         if !mgr.auto_approve.load(Ordering::SeqCst) {
           if let Ok(mut g) = triggered_waiting.lock() {
@@ -1712,6 +1765,60 @@ impl SessionManager {
           }
         }
         let now = now_ms();
+        #[cfg(desktop)]
+        let banner_accounts: HashMap<AccountKey, (String, u64)> = {
+          let visible_muse_wvs: Vec<(AccountKey, String)> = {
+            let locked = mgr.inner.lock().await;
+            let mut seen_vis = HashSet::new();
+            let mut list = Vec::new();
+            let mut push_vis = |raw_k: &AccountKey| {
+              let bk = base_account_key(raw_k);
+              if !bk.provider_id.is_muse() || !seen_vis.insert(bk.clone()) {
+                return;
+              }
+              let Some(entry) = locked.warm_pool.get(&bk) else {
+                return;
+              };
+              if !entry.paint_ready || entry.suspended.load(Ordering::SeqCst) {
+                return;
+              }
+              let is_light = locked
+                .store
+                .accounts
+                .iter()
+                .find(|a| a.provider_id == bk.provider_id && a.uuid == bk.uuid)
+                .is_some_and(|a| a.lightweight_chat);
+              if is_light {
+                return;
+              }
+              list.push((bk, entry.webview_label.clone()));
+            };
+            if let Some(ref slot) = locked.active_slot {
+              push_vis(&slot.account_key);
+            }
+            if !locked.desktop_extra_blocked {
+              for (ek, ..) in &locked.desktop_extra_webviews {
+                push_vis(ek);
+              }
+            }
+            list
+          };
+          let mut found = HashMap::new();
+          for (bk, label) in visible_muse_wvs {
+            let Some(wv) = app.get_webview(&label) else {
+              continue;
+            };
+            if let Some(val) = Self::eval_json_callback(&wv, muse_review_probe_js).await {
+              if val.get("present").and_then(|v| v.as_bool()) == Some(true) {
+                let age_ms = val.get("ageMs").and_then(|v| v.as_u64()).unwrap_or(0);
+                found.insert(bk, (label, age_ms));
+              }
+            }
+          }
+          found
+        };
+        #[cfg(not(desktop))]
+        let banner_accounts: HashMap<AccountKey, (String, u64)> = HashMap::new();
         let (
           targets,
           cold_targets_set,
@@ -1784,6 +1891,10 @@ impl SessionManager {
             if now.saturating_sub(*ts) <= 300_000 {
               push_muse_target(k, false);
             }
+          }
+          for k in banner_accounts.keys() {
+            cold_backoff.remove(k);
+            push_muse_target(k, false);
           }
           let can_trigger_msg = |mid: &str, aid: &str| -> bool {
             let mut trig = triggered_waiting.lock().unwrap_or_else(|e| e.into_inner());
@@ -1921,6 +2032,7 @@ impl SessionManager {
           let has_in_flight_group_muse = false;
           let has_hot_muse_activity = !group_ap.is_empty()
             || !direct_ap.is_empty()
+            || !banner_accounts.is_empty()
             || locked
               .recent_muse_activity_ms
               .values()
@@ -1985,7 +2097,7 @@ impl SessionManager {
         let mut any_resolved = false;
         let mut any_has_more = false;
         let mut active_approval_keys: Vec<AccountKey> = Vec::new();
-        let sem = Arc::new(tokio::sync::Semaphore::new(4));
+        let sem = Arc::new(tokio::sync::Semaphore::new(10));
         let mut handles = Vec::with_capacity(targets.len());
         for (key, proxy_url) in targets {
           let Ok(permit) = sem.clone().acquire_owned().await else {
@@ -2002,7 +2114,12 @@ impl SessionManager {
               .await
               .unwrap_or_default();
             if cookie_header.trim().is_empty() {
-              return (key, is_cold, 0usize, false, true);
+              return (
+                key,
+                is_cold,
+                crate::protocol_muse::MusePollApprovalsOutcome::default(),
+                true,
+              );
             }
             match tokio::time::timeout(
               std::time::Duration::from_secs(timeout_secs),
@@ -2014,17 +2131,27 @@ impl SessionManager {
             )
             .await
             {
-              Ok(Ok((count, has_more))) => (key, is_cold, count, has_more, false),
+              Ok(Ok(outcome)) => (key, is_cold, outcome, false),
               Ok(Err(_)) => {
                 mgr_item.invalidate_windows_protocol_cookie_cache(&base_account_key(&key));
-                (key, is_cold, 0usize, false, true)
+                (
+                  key,
+                  is_cold,
+                  crate::protocol_muse::MusePollApprovalsOutcome::default(),
+                  true,
+                )
               }
-              Err(_) => (key, is_cold, 0usize, false, true),
+              Err(_) => (
+                key,
+                is_cold,
+                crate::protocol_muse::MusePollApprovalsOutcome::default(),
+                true,
+              ),
             }
           }));
         }
         for handle in handles {
-          if let Ok((key, is_cold, count, has_more, failed)) = handle.await {
+          if let Ok((key, is_cold, outcome, failed)) = handle.await {
             let base_k = base_account_key(&key);
             if failed {
               if is_cold {
@@ -2048,14 +2175,23 @@ impl SessionManager {
               }
             } else {
               cold_backoff.remove(&base_k);
-              if count > 0 || has_more {
-                if count > 0 {
+              if outcome.resolved > 0 || outcome.has_more {
+                if outcome.resolved > 0 {
                   any_resolved = true;
                 }
-                if has_more {
+                if outcome.has_more {
                   any_has_more = true;
                 }
                 active_approval_keys.push(base_k);
+              } else if outcome.skipped == 0 {
+                #[cfg(desktop)]
+                if let Some((label, age_ms)) = banner_accounts.get(&base_k) {
+                  if *age_ms >= 6_000 {
+                    if let Some(wv) = app.get_webview(label) {
+                      let _ = wv.eval("(() => { try { if (typeof window.__maamClickMuseReviewBannerIfSafe === 'function') window.__maamClickMuseReviewBannerIfSafe(); } catch (_) {} })()");
+                    }
+                  }
+                }
               }
             }
           }
@@ -2230,6 +2366,10 @@ impl SessionManager {
   pub fn set_ui_language(&self, english: bool) {
     self.ui_english.store(english, Ordering::Relaxed);
     crate::welfare::set_ui_language(english);
+  }
+
+  pub fn is_ui_english(&self) -> bool {
+    self.ui_english.load(Ordering::Relaxed)
   }
 
   fn notification_text<'a>(&self, chinese: &'a str, english: &'a str) -> &'a str {
@@ -3146,42 +3286,99 @@ impl SessionManager {
     }
     #[cfg(mobile)]
     {
-      static SYNC_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-      let _sync_guard = SYNC_LOCK.lock().await;
-      let (pools, relay_proxy, accounts) = {
-        let locked = self.inner.lock().await;
-        (
-          locked.store.proxy_pools.clone(),
-          locked.store.settings.relay_proxy.clone(),
-          locked.store.accounts.clone(),
-        )
-      };
-      let result = crate::singbox_sidecar::sync_runtime(app, &pools, &relay_proxy, &accounts).await;
-      let locked = self.inner.lock().await;
-      for pool in &locked.store.proxy_pools {
-        Self::sync_bound_pool_routes(&locked.store, &pool.id);
-      }
-      Self::sync_chained_account_routes(&locked.store);
-      for account in &locked.store.accounts {
-        if account.proxy_pool_id.as_ref().is_none_or(|pool_id| {
-          !locked.store.proxy_pools.iter().any(|pool| &pool.id == pool_id)
-        }) && !account.proxy_via_relay
-        {
-          crate::proxy_bridge::update_account_pool_route_if_present(
-            &account.uuid, "", Vec::new(), None, false,
-          );
-        }
-      }
-      result?;
+      self.sync_singbox_runtime_with_force(app, false).await?;
     }
     Ok(())
   }
 
+  #[cfg(mobile)]
+  pub(crate) async fn sync_singbox_runtime_with_force(
+    &self,
+    app: &AppHandle,
+    force_restart: bool,
+  ) -> Result<(), String> {
+    static SYNC_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _sync_guard = SYNC_LOCK.lock().await;
+    let (pools, relay_proxy, accounts) = {
+      let locked = self.inner.lock().await;
+      (
+        locked.store.proxy_pools.clone(),
+        locked.store.settings.relay_proxy.clone(),
+        locked.store.accounts.clone(),
+      )
+    };
+    let result = crate::singbox_sidecar::sync_runtime_with_options(
+      app,
+      &pools,
+      &relay_proxy,
+      &accounts,
+      force_restart,
+    )
+    .await;
+    let locked = self.inner.lock().await;
+    for pool in &locked.store.proxy_pools {
+      Self::sync_bound_pool_routes(&locked.store, &pool.id);
+    }
+    Self::sync_chained_account_routes(&locked.store);
+    for account in &locked.store.accounts {
+      if account.proxy_pool_id.as_ref().is_none_or(|pool_id| {
+        !locked.store.proxy_pools.iter().any(|pool| &pool.id == pool_id)
+      }) && !account.proxy_via_relay
+      {
+        crate::proxy_bridge::update_account_pool_route_if_present(
+          &account.uuid, "", Vec::new(), None, false,
+        );
+      }
+    }
+    result?;
+    Ok(())
+  }
+
   pub(crate) fn emit_snapshot(&self, app: &AppHandle, snap: &ManagerSnapshot) {
-    let _ = app.emit("manager-state-changed", snap);
+    let _ = app.emit_to("manager", "manager-state-changed", snap);
+  }
+
+  pub(crate) fn emit_group_message_patch(
+    app: &AppHandle,
+    group_id: &str,
+    message: &GroupChatMessage,
+  ) -> bool {
+    #[derive(Clone, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct GroupMessagePatchEvent<'a> {
+      group_id: &'a str,
+      message: &'a GroupChatMessage,
+    }
+    app
+      .emit_to(
+        "manager",
+        "manager-group-message-patch",
+        GroupMessagePatchEvent { group_id, message },
+      )
+      .is_ok()
   }
 
   fn emit_stream_text(app: &AppHandle, key: &str, id: &str, content: &str) -> bool {
+    static LAST_STREAM_EMIT_MS: std::sync::OnceLock<
+      std::sync::Mutex<HashMap<(String, String), u64>>,
+    > = std::sync::OnceLock::new();
+    const STREAM_EMIT_MIN_INTERVAL_MS: u64 = 60;
+    if content.len() > 16 {
+      let now = now_ms();
+      let map = LAST_STREAM_EMIT_MS.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+      if let Ok(mut guard) = map.lock() {
+        let entry_key = (key.to_string(), id.to_string());
+        if let Some(prev) = guard.get(&entry_key) {
+          if now.saturating_sub(*prev) < STREAM_EMIT_MIN_INTERVAL_MS {
+            return true;
+          }
+        }
+        guard.insert(entry_key, now);
+        if guard.len() > 64 {
+          guard.retain(|_, ts| now.saturating_sub(*ts) < 60_000);
+        }
+      }
+    }
     app.emit_to("manager", "manager-stream-text", (key, id, content)).is_ok()
   }
 
@@ -4500,7 +4697,9 @@ impl SessionManager {
               let _ = acc_wv.show();
             }
             platform::raise_desktop_webview_to_front(&acc_wv);
-            Self::set_right_webview_input_frozen(&acc_wv, false);
+            if !locked.desktop_resizing {
+              Self::set_right_webview_input_frozen(&acc_wv, false);
+            }
           }
         }
       }
@@ -4556,7 +4755,9 @@ impl SessionManager {
             let _ = wv.show();
           }
           platform::raise_desktop_webview_to_front(&wv);
-          Self::set_right_webview_input_frozen(&wv, false);
+          if !locked.desktop_resizing {
+            Self::set_right_webview_input_frozen(&wv, false);
+          }
         }
       }
     }

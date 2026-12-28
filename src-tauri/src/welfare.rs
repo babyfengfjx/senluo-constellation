@@ -17,6 +17,31 @@ const PRO_PUBLIC_KEY_B64: &str = match option_env!("SENLUO_PRO_PUBLIC_KEY_B64") 
 const SPONSORS_SIGN_PREFIX: &str = "DHSPN1";
 static UI_ENGLISH: AtomicBool = AtomicBool::new(false);
 
+pub fn is_chinese_locale_tag(raw: &str) -> bool {
+  let trimmed = raw.trim().to_ascii_lowercase();
+  if trimmed.is_empty() {
+    return false;
+  }
+  let base = trimmed
+    .split(['.', '@'])
+    .next()
+    .unwrap_or("")
+    .replace('_', "-");
+  base == "zh" || base.starts_with("zh-")
+}
+
+pub fn detect_default_ui_english() -> bool {
+  for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+    if let Ok(val) = std::env::var(key) {
+      let trimmed = val.trim();
+      if !trimmed.is_empty() {
+        return !is_chinese_locale_tag(trimmed);
+      }
+    }
+  }
+  false
+}
+
 pub fn set_ui_language(english: bool) {
   UI_ENGLISH.store(english, Ordering::Relaxed);
 }
@@ -1486,11 +1511,29 @@ pub async fn send_account_email_code(
   email: &str,
   turnstile_token: Option<&str>,
 ) -> Result<String, String> {
+  static LOCAL_EMAIL_COOLDOWN: OnceLock<std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>> =
+    OnceLock::new();
+  const COOLDOWN_WINDOW: Duration = Duration::from_secs(60);
+
   let clean_base = is_allowed_server_base(base_url)
     .ok_or_else(|| "服务端地址无效".to_string())?;
   let clean_email = email.trim();
   if clean_email.is_empty() {
     return Err("请输入邮箱地址".to_string());
+  }
+  let cd_key = clean_email.to_ascii_lowercase();
+  {
+    let map = LOCAL_EMAIL_COOLDOWN.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    if let Ok(mut guard) = map.lock() {
+      guard.retain(|_, ts| ts.elapsed() < COOLDOWN_WINDOW);
+      if let Some(last) = guard.get(&cd_key) {
+        let elapsed = last.elapsed();
+        if elapsed < COOLDOWN_WINDOW {
+          let wait = (COOLDOWN_WINDOW - elapsed).as_secs().max(1);
+          return Err(format!("发送过于频繁，请 {wait} 秒后再试"));
+        }
+      }
+    }
   }
   let client = shared_http_client()?;
   let url = format!("{clean_base}/v1/auth/email/send-code");
@@ -1511,6 +1554,12 @@ pub async fn send_account_email_code(
   let text = resp.text().await.unwrap_or_default();
   if !status.is_success() {
     return Err(extract_api_error(status, &text));
+  }
+  if let Ok(mut guard) = LOCAL_EMAIL_COOLDOWN
+    .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+    .lock()
+  {
+    guard.insert(cd_key, std::time::Instant::now());
   }
   let msg = serde_json::from_str::<Value>(&text)
     .ok()
@@ -1657,5 +1706,15 @@ mod tests {
     assert_eq!(item.display_mode, "modal");
     assert!(item.pinned);
     assert!(item.action_url.is_empty());
+  }
+
+  #[test]
+  fn chinese_locale_tag_matches_simplified_and_traditional_only() {
+    for tag in ["zh", "zh-CN", "zh_CN.UTF-8", "zh-SG", "zh-Hans", "zh-TW", "zh_TW", "zh-HK", "zh-MO", "zh-Hant", "zh-Hant-TW", "ZH-hk"] {
+      assert!(is_chinese_locale_tag(tag), "expected Chinese locale for {tag}");
+    }
+    for tag in ["", "   ", "en", "en-US", "ja-JP", "ko-KR", "fr-FR", "de_DE.UTF-8", "C", "POSIX", "zhx"] {
+      assert!(!is_chinese_locale_tag(tag), "expected English fallback for {tag}");
+    }
   }
 }

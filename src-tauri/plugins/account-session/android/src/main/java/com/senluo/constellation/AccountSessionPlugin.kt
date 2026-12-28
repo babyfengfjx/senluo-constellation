@@ -76,14 +76,14 @@ internal object AccountSessionLanguage {
     private const val PREF_ENGLISH_KEY = "ui_english"
 
     @Volatile
-    var english = Locale.getDefault().language != "zh"
+    var english = !Locale.getDefault().language.equals("zh", ignoreCase = true)
 
     fun init(context: Context) {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         english = if (prefs.contains(PREF_ENGLISH_KEY)) {
             prefs.getBoolean(PREF_ENGLISH_KEY, english)
         } else {
-            Locale.getDefault().language != "zh"
+            !Locale.getDefault().language.equals("zh", ignoreCase = true)
         }
     }
 

@@ -354,6 +354,32 @@ pub fn get_relay_local_proxy() -> Option<Url> {
     .and_then(|state| state.current.as_ref()?.relay_url.clone())
 }
 
+pub fn is_runtime_alive() -> bool {
+  RUNTIME
+    .lock()
+    .ok()
+    .and_then(|state| state.current.as_ref().map(is_runtime_listening))
+    .unwrap_or(false)
+}
+
+pub fn is_managed_local_port(port: u16) -> bool {
+  RUNTIME
+    .lock()
+    .ok()
+    .and_then(|state| {
+      let rt = state.current.as_ref()?;
+      Some(
+        rt.pools
+          .values()
+          .flat_map(|nodes| nodes.iter().map(|n| &n.url))
+          .chain(rt.relay_url.as_ref())
+          .chain(rt.chained.values())
+          .any(|u| u.port() == Some(port)),
+      )
+    })
+    .unwrap_or(false)
+}
+
 pub fn shutdown_all() {
   let previous = RUNTIME.lock().ok().and_then(|mut state| {
     state.closed = true;
@@ -391,6 +417,16 @@ pub async fn sync_runtime(
   pools: &[ProxyPool],
   relay: &RelayProxyConfig,
   accounts: &[AccountRecord],
+) -> Result<(), String> {
+  sync_runtime_with_options(app, pools, relay, accounts, false).await
+}
+
+pub async fn sync_runtime_with_options(
+  app: &AppHandle,
+  pools: &[ProxyPool],
+  relay: &RelayProxyConfig,
+  accounts: &[AccountRecord],
+  force_restart: bool,
 ) -> Result<(), String> {
   let enable_ipv6 = relay.enable_ipv6;
   let owned_pool_nodes: Vec<(&String, Vec<SubscriptionNode>, bool)> = pools
@@ -504,7 +540,8 @@ pub async fn sync_runtime(
     if entries.is_empty() && relay_spec.is_none() && chained_specs.is_empty() && state.current.is_none() {
       return Ok(());
     }
-    if state.current.as_ref().map(|runtime| runtime.signature) == Some(signature)
+    if !force_restart
+      && state.current.as_ref().map(|runtime| runtime.signature) == Some(signature)
       && state.current.as_ref().is_some_and(is_runtime_listening)
     {
       set_last_sync_error(None);

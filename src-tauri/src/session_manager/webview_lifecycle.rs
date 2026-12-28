@@ -252,6 +252,44 @@ impl SessionManager {
     Ok(())
   }
 
+  pub async fn set_desktop_resizing(
+    &self,
+    app: &AppHandle,
+    active: bool,
+  ) -> Result<(), String> {
+    let mut locked = self.inner.lock().await;
+    if locked.desktop_resizing == active {
+      return Ok(());
+    }
+    locked.desktop_resizing = active;
+    #[cfg(desktop)]
+    {
+      let mut labels: Vec<String> = Vec::new();
+      if let Some(slot) = locked.active_slot.as_ref().filter(|s| s.committed) {
+        if let Some(entry) = locked.warm_pool.get(&slot.account_key) {
+          labels.push(entry.webview_label.clone());
+        }
+      }
+      if !locked.desktop_extra_blocked {
+        for (key, ..) in &locked.desktop_extra_webviews {
+          if let Some(entry) = locked.warm_pool.get(key) {
+            if !labels.contains(&entry.webview_label) {
+              labels.push(entry.webview_label.clone());
+            }
+          }
+        }
+      }
+      for label in labels {
+        if let Some(wv) = app.get_webview(&label) {
+          Self::set_right_webview_input_frozen(&wv, active);
+        }
+      }
+    }
+    #[cfg(not(desktop))]
+    let _ = app;
+    Ok(())
+  }
+
   pub async fn set_desktop_left_pane_width(
     &self,
     app: &AppHandle,
@@ -2627,6 +2665,18 @@ impl SessionManager {
       builder = builder.data_directory(profile_dir.to_path_buf());
     }
 
+    #[cfg(target_os = "linux")]
+    if let Some(upstream) = proxy_url {
+      match crate::proxy_bridge::resolve_local_http_proxy(upstream) {
+        Ok(local_http) => {
+          builder = builder.proxy_url(local_http);
+        }
+        Err(err) => {
+          eprintln!("[linux-proxy] failed to resolve local proxy for webview: {err}");
+        }
+      }
+    }
+
     builder
   }
 
@@ -2904,7 +2954,7 @@ impl SessionManager {
     platform::verify_desktop_profile_binding(webview, uuid, &profile_dir).await?;
     #[cfg(target_os = "macos")]
     platform::hydrate_macos13_webview_cookies(app, webview, uuid, true).await;
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     self
       .flush_deferred_windows_cookies_to_webview(key, &profile_dir, webview)
       .await;
@@ -3101,23 +3151,91 @@ impl SessionManager {
 
   #[cfg(desktop)]
   pub(super) async fn fail_initial_proxy_load(
-    &self,
+    self: &Arc<Self>,
     app: &AppHandle,
     key: AccountKey,
     view_instance_id: u64,
     notice: &str,
   ) {
-    let mut locked = self.inner.lock().await;
-    if locked
-      .warm_pool
-      .get(&key)
-      .is_some_and(|entry| entry.paint_ready || entry.navigation_reached)
-    {
-      return;
+    let (snap_opt, start_watcher, probe_notify_opt) = {
+      let mut locked = self.inner.lock().await;
+      if locked
+        .warm_pool
+        .get(&key)
+        .is_some_and(|entry| entry.paint_ready || entry.navigation_reached)
+      {
+        return;
+      }
+      if !Self::is_view_instance_valid(&locked, &key, view_instance_id) {
+        return;
+      }
+      let is_foreground_active = locked.active_slot.as_ref().is_some_and(|slot| {
+        slot.account_key == key && slot.view_instance_id == view_instance_id
+      });
+      if is_foreground_active {
+        let mut need_watcher = false;
+        let mut probe_notify = None;
+        if let Some(entry) = locked.warm_pool.get_mut(&key) {
+          entry.paint_ready = true;
+          entry.staged_painted = true;
+          entry.navigation_reached = true;
+          entry.last_used_ms = now_ms();
+          let _ = entry.readiness.send_replace(Err(notice.to_owned()));
+          if !entry.watcher_running {
+            entry.watcher_running = true;
+            need_watcher = true;
+          }
+          probe_notify = Some(Arc::clone(&entry.probe_notify));
+        }
+        if let Some(slot) = &mut locked.active_slot {
+          slot.committed = true;
+        }
+        locked
+          .last_active_per_provider
+          .insert(key.provider_id.clone(), key.clone());
+        if let Some(acc) = locked
+          .store
+          .accounts
+          .iter()
+          .find(|a| a.provider_id == key.provider_id && a.uuid == key.uuid)
+        {
+          let short_name = resolve_provider(&key.provider_id)
+            .map(|s| s.info.short_name)
+            .unwrap_or_else(|| key.provider_id.as_str().to_string());
+          let title = format!("{short_name} · {}", acc.alias);
+          if let Some(main_win) = app.get_window("main") {
+            let _ = main_win.set_title(&title);
+          }
+        }
+        locked.notice = Some(notice.to_owned());
+        Self::apply_desktop_layout_locked(app, &locked);
+        (
+          Some(Self::snapshot_from_locked(&locked)),
+          need_watcher,
+          probe_notify,
+        )
+      } else if self.discard_desktop_view_locked(
+        app,
+        &mut locked,
+        &key,
+        view_instance_id,
+        notice.to_owned(),
+      ) {
+        locked.prewarm_failed.insert(key.clone());
+        (Some(Self::snapshot_from_locked(&locked)), false, None)
+      } else {
+        (None, false, None)
+      }
+    };
+    if let Some(probe_notify) = probe_notify_opt {
+      if start_watcher {
+        self.spawn_desktop_identity_watcher(app.clone(), key, view_instance_id, probe_notify);
+      } else {
+        probe_notify.notify_one();
+      }
     }
-    if self.discard_desktop_view_locked(app, &mut locked, &key, view_instance_id, notice.to_owned()) {
-      locked.prewarm_failed.insert(key);
-      self.emit_snapshot(app, &Self::snapshot_from_locked(&locked));
+    if let Some(snap) = snap_opt {
+      self.emit_snapshot(app, &snap);
     }
   }
 
@@ -4481,14 +4599,39 @@ impl SessionManager {
           let mgr_fg = Arc::clone(self);
           let app_fg = app.clone();
           tauri::async_runtime::spawn(async move {
-            crate::proxy_bridge::invalidate_unreachable_pool_listeners();
-            if let Err(err) = mgr_fg.sync_singbox_runtime(&app_fg).await {
+            crate::proxy_bridge::invalidate_unreachable_all_listeners();
+            crate::protocol_client::evict_all_protocol_http_clients();
+            if let Err(err) = mgr_fg.sync_singbox_runtime_with_force(&app_fg, true).await {
               let snap = {
                 let mut locked = mgr_fg.inner.lock().await;
                 locked.notice = Some(err);
                 Self::snapshot_from_locked(&locked)
               };
               mgr_fg.emit_snapshot(&app_fg, &snap);
+            }
+            let active_proxy_update = {
+              let locked = mgr_fg.inner.lock().await;
+              locked.active_slot.as_ref().and_then(|slot| {
+                let acc = locked.store.accounts.iter().find(|a| {
+                  a.provider_id == slot.account_key.provider_id && a.uuid == slot.account_key.uuid
+                })?;
+                let eff = Self::resolve_account_effective_proxy(&locked.store, acc)
+                  .ok()
+                  .flatten();
+                let resolved = eff
+                  .as_ref()
+                  .and_then(|u| crate::proxy_bridge::resolve_local_http_proxy(u).ok())
+                  .map(|u| platform::format_account_proxy(&u));
+                Some((slot.switch_seq, resolved))
+              })
+            };
+            if let Some((switch_seq, next_proxy)) = active_proxy_update {
+              let _ = crate::platform::mobile::update_active_proxy(
+                &app_fg,
+                switch_seq,
+                next_proxy,
+              )
+              .await;
             }
           });
         }

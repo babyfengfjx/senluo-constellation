@@ -847,6 +847,8 @@ pub struct AppSettings {
   pub translation_muse_uuids: Vec<String>,
   #[serde(default)]
   pub muse_video_auto_switch_enabled: bool,
+  #[serde(default)]
+  pub muse_direct_include_history: bool,
   #[serde(default = "default_muse_video_switch_scope")]
   pub muse_video_switch_scope: String,
   #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -898,6 +900,7 @@ impl Default for AppSettings {
       translation_secondary_lang: default_translation_secondary_lang(),
       translation_muse_uuids: Vec::new(),
       muse_video_auto_switch_enabled: false,
+      muse_direct_include_history: false,
       muse_video_switch_scope: default_muse_video_switch_scope(),
       muse_video_switch_group: None,
       muse_video_cooldown_hours: default_muse_video_cooldown_hours(),
@@ -1093,6 +1096,20 @@ pub struct AccountRecord {
   pub active_cue_agent_uid: Option<String>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub video_quota_cooldown_until_ms: Option<u64>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub video_quota_cooldown_kind: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub video_quota_cooldown_reason: Option<String>,
+  #[serde(default, skip_serializing_if = "is_zero_u8")]
+  pub video_quota_streak: u8,
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub video_completed_timestamps_ms: Vec<u64>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub video_observed_daily_cap: Option<u16>,
+}
+
+fn is_zero_u8(v: &u8) -> bool {
+  *v == 0
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2353,6 +2370,43 @@ fn migrate_from_value(root: impl std::borrow::Borrow<Value>) -> Result<(Accounts
         .or_else(|| item_obj.get("video_quota_cooldown_until_ms"))
         .and_then(|v| v.as_u64())
         .filter(|&v| v > 0);
+      let video_quota_cooldown_kind = item_obj
+        .get("videoQuotaCooldownKind")
+        .or_else(|| item_obj.get("video_quota_cooldown_kind"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| matches!(*s, "daily" | "weekly" | "region"))
+        .map(ToString::to_string);
+      let video_quota_cooldown_reason = item_obj
+        .get("videoQuotaCooldownReason")
+        .or_else(|| item_obj.get("video_quota_cooldown_reason"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+      let video_quota_streak = item_obj
+        .get("videoQuotaStreak")
+        .or_else(|| item_obj.get("video_quota_streak"))
+        .and_then(|v| v.as_u64())
+        .map(|v| v.min(u8::MAX as u64) as u8)
+        .unwrap_or(0);
+      let mut video_completed_timestamps_ms: Vec<u64> = item_obj
+        .get("videoCompletedTimestampsMs")
+        .or_else(|| item_obj.get("video_completed_timestamps_ms"))
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().filter_map(|x| x.as_u64()).filter(|&v| v > 0).collect())
+        .unwrap_or_default();
+      video_completed_timestamps_ms.sort_unstable();
+      if video_completed_timestamps_ms.len() > 256 {
+        let drop_n = video_completed_timestamps_ms.len() - 256;
+        video_completed_timestamps_ms.drain(0..drop_n);
+      }
+      let video_observed_daily_cap = item_obj
+        .get("videoObservedDailyCap")
+        .or_else(|| item_obj.get("video_observed_daily_cap"))
+        .and_then(|v| v.as_u64())
+        .filter(|&v| v > 0 && v <= u16::MAX as u64)
+        .map(|v| v as u16);
 
       accounts.push(AccountRecord {
         provider_id,
@@ -2382,6 +2436,11 @@ fn migrate_from_value(root: impl std::borrow::Borrow<Value>) -> Result<(Accounts
         cue_agents,
         active_cue_agent_uid,
         video_quota_cooldown_until_ms,
+        video_quota_cooldown_kind,
+        video_quota_cooldown_reason,
+        video_quota_streak,
+        video_completed_timestamps_ms,
+        video_observed_daily_cap,
       });
     }
   }

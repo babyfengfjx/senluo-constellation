@@ -386,6 +386,7 @@ export interface AppSettings {
   translationSecondaryLang?: string;
   translationMuseUuids?: string[];
   museVideoAutoSwitchEnabled?: boolean;
+  museDirectIncludeHistory?: boolean;
   museVideoSwitchScope?: "same_group" | "specific_group" | "all";
   museVideoSwitchGroup?: string | null;
   museVideoCooldownHours?: number;
@@ -416,6 +417,26 @@ export interface AiReplyNotificationPayload {
   windowFocused?: boolean;
 }
 
+export interface IpPurityReport {
+  ip: string;
+  score: number;
+  level: "excellent" | "good" | "medium" | "high_risk" | string;
+  ipType: "residential" | "mobile" | "business" | "datacenter" | "unknown" | string;
+  isNative?: boolean | null;
+  isProxy: boolean;
+  isVpn: boolean;
+  isTor: boolean;
+  isDatacenter: boolean;
+  isMobile: boolean;
+  fraudScore?: number | null;
+  asn?: string | null;
+  org?: string | null;
+  isp?: string | null;
+  countryCode?: string | null;
+  location?: string | null;
+  sources: string[];
+}
+
 export interface ProxyTestResult {
   ok: boolean;
   latencyMs: number;
@@ -425,7 +446,12 @@ export interface ProxyTestResult {
   message: string;
   exitIp?: string;
   exitLocation?: string;
+  exitPurity?: IpPurityReport | null;
   routeLabel?: string;
+  relayLabel?: string;
+  relayIp?: string;
+  relayLocation?: string;
+  landingLabel?: string;
 }
 
 export interface QuotaDetail {
@@ -500,6 +526,11 @@ export interface AccountRecord {
   cueAgents?: CueAgentProfile[];
   activeCueAgentUid?: string | null;
   videoQuotaCooldownUntilMs?: number | null;
+  videoQuotaCooldownKind?: "daily" | "weekly" | "region" | string | null;
+  videoQuotaCooldownReason?: string | null;
+  videoQuotaStreak?: number;
+  videoCompletedTimestampsMs?: number[];
+  videoObservedDailyCap?: number | null;
 }
 
 export interface ConflictItem {
@@ -884,6 +915,7 @@ export interface ManagerSnapshot {
 }
 
 export interface UpdateCheckResult {
+  edition?: "official" | "community" | string;
   currentVersion: string;
   latestVersion: string;
   hasUpdate: boolean;
