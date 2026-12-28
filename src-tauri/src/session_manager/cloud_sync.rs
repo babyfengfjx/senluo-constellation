@@ -542,7 +542,7 @@ impl SessionManager {
         account_cookies.insert(key_str.clone(), cookie_specs);
         has_account_auth = true;
       }
-      if acc.provider_id.is_web_isolated() {
+      if acc.provider_id.is_web_isolated() && !acc.provider_id.is_muse() {
         if let Some(ls) = Self::load_synced_local_storage(&profiles_root.join(&acc.uuid)) {
           if !ls.entries.is_empty() {
             account_local_storage.insert(key_str.clone(), ls);
@@ -1732,6 +1732,20 @@ impl SessionManager {
         }
       }
 
+      // 区分桌面端（windows/macos/linux）与移动端（android/ios）：
+      // 1) Muse 永不跨设备同步 Cookie 或 localStorage（各端严格独立登录）；
+      // 2) 其他网页账号禁止跨端（电脑 ↔ 手机）混用浏览器 Cookie 与 localStorage，
+      //    仅允许同端（电脑 ↔ 电脑 / 手机 ↔ 手机）同步，Cue OAuth 令牌不受影响。
+      let platform_class = |raw: &str| -> &'static str {
+        match raw.trim().to_ascii_lowercase().as_str() {
+          "android" | "ios" => "mobile",
+          "windows" | "macos" | "linux" => "desktop",
+          _ => "unknown",
+        }
+      };
+      let is_cross_platform_bundle =
+        platform_class(&payload.source_platform) != platform_class(platform::current_platform_name());
+
       let app_data_dir = locked.app_data_dir.clone();
       for acc in &locked.store.accounts {
         if !accepted_cookie_ts.contains_key(&(acc.provider_id.clone(), acc.uuid.clone())) {
@@ -1749,6 +1763,12 @@ impl SessionManager {
               creds.clone(),
             ));
           }
+        }
+        if acc.provider_id.is_muse() {
+          continue;
+        }
+        if is_cross_platform_bundle && !acc.provider_id.is_cue() {
+          continue;
         }
         if acc.provider_id.is_web_isolated() {
           if let Some(ls) = payload.account_local_storage.get(&key_str) {

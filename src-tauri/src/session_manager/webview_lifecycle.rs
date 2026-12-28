@@ -2211,8 +2211,11 @@ impl SessionManager {
         .initialization_script(PROTOCOL_CAPTURE_INIT_JS);
     }
 
+    if !is_muse_pure_mode {
+      builder = builder.initialization_script(desktop_bridge_js.to_string());
+    }
+
     builder = builder
-      .initialization_script(desktop_bridge_js.to_string())
       .initialization_script(external_links_script)
       .initialization_script(
         r#"(() => {
@@ -2228,8 +2231,10 @@ impl SessionManager {
       })();"#,
       );
 
-    if let Some(ls_restore_js) = Self::build_local_storage_restore_js(profile_dir) {
-      builder = builder.initialization_script(ls_restore_js);
+    if !is_muse_pure_mode {
+      if let Some(ls_restore_js) = Self::build_local_storage_restore_js(profile_dir) {
+        builder = builder.initialization_script(ls_restore_js);
+      }
     }
 
     if key_for_load.provider_id.is_hark() {
@@ -3850,7 +3855,8 @@ impl SessionManager {
       let Some(uuid) = normalize_uuid(raw_uuid) else {
         return Ok(());
       };
-      if provider_id.is_external() || provider_id.is_cue() || provider_id.is_xiaodou() || provider_id.is_dot() || provider_id.is_gemini() {
+      // Muse 禁止悬停/后台预热，仅在用户主动点击切换时按需加载
+      if provider_id.is_external() || provider_id.is_muse() || provider_id.is_cue() || provider_id.is_xiaodou() || provider_id.is_dot() || provider_id.is_gemini() {
         return Ok(());
       }
       if !resolve_provider(&provider_id).is_some_and(|s| s.info.enabled) {
@@ -4147,15 +4153,17 @@ impl SessionManager {
         self.auto_approve.load(Ordering::SeqCst),
       )
     };
-    let mobile_profile_dir = {
-      let locked = self.inner.lock().await;
-      locked.app_data_dir.join("profiles").join(&account.uuid)
-    };
-    if let Some(ls_restore_js) = Self::build_local_storage_restore_js(&mobile_profile_dir) {
-      timezone_init_script = Some(match timezone_init_script {
-        Some(existing) if !existing.trim().is_empty() => format!("{existing}\n{ls_restore_js}"),
-        _ => ls_restore_js,
-      });
+    if !account.provider_id.is_muse() {
+      let mobile_profile_dir = {
+        let locked = self.inner.lock().await;
+        locked.app_data_dir.join("profiles").join(&account.uuid)
+      };
+      if let Some(ls_restore_js) = Self::build_local_storage_restore_js(&mobile_profile_dir) {
+        timezone_init_script = Some(match timezone_init_script {
+          Some(existing) if !existing.trim().is_empty() => format!("{existing}\n{ls_restore_js}"),
+          _ => ls_restore_js,
+        });
+      }
     }
     let payload = crate::platform::mobile::OpenMobileAccountPayload {
       provider_id: account.provider_id.as_str().to_string(),
@@ -4978,6 +4986,18 @@ impl SessionManager {
   #[cfg(desktop)]
   pub(super) async fn probe_meta_account_center_email(
     self: Arc<Self>,
+    _app: AppHandle,
+    _key: AccountKey,
+    _view_instance_id: u64,
+  ) {
+    // 禁用后台隐式打开 accountscenter.meta.com 抓取邮箱，避免触发 Meta 高敏安全中心风控
+    return;
+  }
+
+  #[cfg(desktop)]
+  #[allow(dead_code)]
+  async fn _disabled_probe_meta_account_center_email(
+    self: Arc<Self>,
     app: AppHandle,
     key: AccountKey,
     view_instance_id: u64,
@@ -5367,13 +5387,15 @@ impl SessionManager {
               );
             }
           }
-          if let Some(ls_dump) = probe.local_storage_dump {
-            if !ls_dump.entries.is_empty() && ls_dump.origin.starts_with("https://") {
-              let pdir = {
-                let locked = mgr.inner.lock().await;
-                locked.app_data_dir.join("profiles").join(&key.uuid)
-              };
-              let _ = Self::save_synced_local_storage(&pdir, &ls_dump);
+          if !key.provider_id.is_muse() {
+            if let Some(ls_dump) = probe.local_storage_dump {
+              if !ls_dump.entries.is_empty() && ls_dump.origin.starts_with("https://") {
+                let pdir = {
+                  let locked = mgr.inner.lock().await;
+                  locked.app_data_dir.join("profiles").join(&key.uuid)
+                };
+                let _ = Self::save_synced_local_storage(&pdir, &ls_dump);
+              }
             }
           }
           let (just_authenticated, needs_cookie_check) = mgr

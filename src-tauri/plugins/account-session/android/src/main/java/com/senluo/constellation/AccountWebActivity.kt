@@ -221,7 +221,9 @@ class AccountWebActivity : AppCompatActivity(), AccountSessionHost {
                 if (window.__maamNetHooked) return;
                 window.__maamNetHooked = true;
                 const initHost = (location.hostname || '').toLowerCase();
-                const isPrimaryHost = initHost === 'muse.ai' || initHost.endsWith('.muse.ai') || initHost === 'app.hark.com' || initHost.endsWith('.hark.com') || initHost === 'cue.im' || initHost.endsWith('.cue.im') || initHost === 'manus.im' || initHost.endsWith('.manus.im') || initHost === 'doubao.com' || initHost.endsWith('.doubao.com');
+                // Muse 零侵入防风控模式：绝不在 muse.ai 上劫持 fetch/XHR 或读写本地缓存
+                if (initHost === 'muse.ai' || initHost.endsWith('.muse.ai')) return;
+                const isPrimaryHost = initHost === 'app.hark.com' || initHost.endsWith('.hark.com') || initHost === 'cue.im' || initHost.endsWith('.cue.im') || initHost === 'manus.im' || initHost.endsWith('.manus.im') || initHost === 'doubao.com' || initHost.endsWith('.doubao.com');
                 const setQuota = (text, pct) => {
                   if (!text) return;
                   const cleanPct = typeof pct === 'number' && Number.isFinite(pct)
@@ -2789,14 +2791,12 @@ class AccountWebActivity : AppCompatActivity(), AccountSessionHost {
                     WebViewCompat.addDocumentStartJavaScript(wv, buildDarkModeInitScript(dark), setOf("*"))
                 }
             }
-            if (!isPopup && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            if (!isPopup && spec.providerId != "muse" && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
                 runCatching {
                     WebViewCompat.addDocumentStartJavaScript(
                         wv,
                         QUOTA_HOOK_INIT_SCRIPT,
                         setOf(
-                            "https://muse.ai",
-                            "https://*.muse.ai",
                             "https://app.hark.com",
                             "https://*.hark.com",
                             "https://cue.im",

@@ -2187,14 +2187,12 @@ class AccountWebOverlayHost(
                     WebViewCompat.addDocumentStartJavaScript(wv, AccountWebActivity.buildDarkModeInitScriptStatic(dark), setOf("*"))
                 }
             }
-            if (!isPopup && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            if (!isPopup && spec.providerId != "muse" && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
                 runCatching {
                     WebViewCompat.addDocumentStartJavaScript(
                         wv,
                         AccountWebActivity.QUOTA_HOOK_INIT_SCRIPT,
                         setOf(
-                            "https://muse.ai",
-                            "https://*.muse.ai",
                             "https://app.hark.com",
                             "https://*.hark.com",
                             "https://cue.im",
@@ -2219,7 +2217,7 @@ class AccountWebOverlayHost(
             }
         }
         wv.addJavascriptInterface(blobBridge, AccountWebActivity.ANDROID_DOWNLOAD_BRIDGE_NAME)
-        if (!isPopup) {
+        if (!isPopup && spec.providerId != "muse") {
             wv.addJavascriptInterface(desktopBridge, "__senluoDesktop")
         }
         wv.setDownloadListener(DownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
