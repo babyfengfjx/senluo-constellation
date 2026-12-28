@@ -426,6 +426,10 @@ impl SessionManager {
       if !spec.info.enabled {
         continue;
       }
+      // Muse 禁止跨设备同步 Cookie：各端保持本机浏览器独立会话，避免跨设备/跨 IP 回放触发 Meta 风控
+      if acc.provider_id.is_muse() {
+        continue;
+      }
       if !acc.provider_id.is_web_isolated() && acc.auth_state == AuthState::LoggedOut {
         continue;
       }
@@ -1856,6 +1860,10 @@ impl SessionManager {
     let mut cookie_ok_keys: HashSet<AccountKey> = HashSet::new();
 
     for (key, spec, profile_dir, specs) in pending_cookie_writes {
+      // Muse 禁止跨设备灌入 Cookie，始终保留各设备本机独立登录态
+      if key.provider_id.is_muse() {
+        continue;
+      }
       let incoming_ts = accepted_cookie_ts
         .get(&(key.provider_id.clone(), key.uuid.clone()))
         .copied()
@@ -2172,7 +2180,6 @@ impl SessionManager {
               || key.provider_id.is_dot()
               || key.provider_id.is_gemini()
               || key.provider_id.is_hark()
-              || key.provider_id.is_muse()
             {
               let _ = tokio::time::timeout(
                 std::time::Duration::from_secs(15),

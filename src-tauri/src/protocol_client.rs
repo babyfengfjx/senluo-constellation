@@ -5,6 +5,11 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
+#[cfg(windows)]
+pub const CHROME_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36";
+#[cfg(target_os = "android")]
+pub const CHROME_UA: &str = "Mozilla/5.0 (Linux; Android 15; Pixel 9 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Mobile Safari/537.36";
+#[cfg(not(any(windows, target_os = "android")))]
 pub const CHROME_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36";
 
 static PROTOCOL_CLIENT_CACHE: OnceLock<Mutex<HashMap<(String, u64), reqwest::Client>>> = OnceLock::new();
@@ -53,7 +58,6 @@ pub fn build_fresh_protocol_http_client(
   let is_dynamic = proxy_url.is_some_and(crate::proxy_bridge::is_dynamic_rotating_proxy);
   let connect_timeout_secs = timeout_secs.clamp(8, 18);
   let mut builder = crate::platform::new_reqwest_client_builder_with_alpn(true)
-    .http1_only()
     .tcp_nodelay(true)
     .user_agent(CHROME_UA)
     .connect_timeout(Duration::from_secs(connect_timeout_secs))

@@ -2464,11 +2464,12 @@ pub(super) const IDENTITY_PROBE_JS: &str = r#"(() => {
         if (acMuse && acMuse.status === 'ok') {
         } else if (acMuse && acMuse.status === 'invalid') {
           return makeLoggedOut(false);
-        } else {
-          if (typeof window.__maamVerifySession === 'function') {
-            window.__maamVerifySession(true);
-          }
+        } else if (typeof window.__maamVerifySession === 'function') {
+          window.__maamVerifySession(true);
           return makeLoading();
+        } else {
+          // Muse 纯净防风控模式：不发合成 /api/auth/check 请求，纯 DOM 判定
+          return makeLoggedOut(false);
         }
       } else if (!(window.__maamAuthCheck && window.__maamAuthCheck.status === 'ok' && hasFocusedInput && !hasVisibleLoginInput())) {
         return makeLoggedOut(false);
@@ -2523,14 +2524,16 @@ pub(super) const IDENTITY_PROBE_JS: &str = r#"(() => {
         window.__maamVerifySession(false);
       }
       if (isErrorScreen || isDegradedMuseSettings) {
-        if (!ac || ac.inflight || !ac.checkedAt) {
-          return makeLoading();
-        }
-        if (ac.status === 'invalid') {
-          return makeLoggedOut(true);
-        }
-        if (ac.status === 'proxy_error') {
-          return makePageError('proxy:代理或风控拦截 (HTTP 403)，请更换代理后刷新');
+        if (typeof window.__maamVerifySession === 'function') {
+          if (!ac || ac.inflight || !ac.checkedAt) {
+            return makeLoading();
+          }
+          if (ac.status === 'invalid') {
+            return makeLoggedOut(true);
+          }
+          if (ac.status === 'proxy_error') {
+            return makePageError('proxy:代理或风控拦截 (HTTP 403)，请更换代理后刷新');
+          }
         }
         return makePageError(isDegradedMuseSettings ? '登录态异常，请退出或清理重登' : '页面出错，请检查代理或刷新重试');
       }

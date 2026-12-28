@@ -715,8 +715,7 @@ impl SessionManager {
     allow_cold_spawn: bool,
     persist_and_emit: bool,
   ) -> bool {
-    if !(key.provider_id.is_muse()
-      || key.provider_id.is_hark()
+    if !(key.provider_id.is_hark()
       || key.provider_id.is_xiaodou()
       || key.provider_id.is_dot())
     {
@@ -841,8 +840,7 @@ impl SessionManager {
         .filter(|a| {
           a.auth_state == AuthState::Authenticated
             && !a.lightweight_chat
-            && (a.provider_id.is_muse()
-              || a.provider_id.is_hark()
+            && (a.provider_id.is_hark()
               || a.provider_id.is_xiaodou()
               || a.provider_id.is_dot())
         })
@@ -967,6 +965,10 @@ impl SessionManager {
         .find(|a| a.provider_id == key.provider_id && a.uuid == key.uuid)
         .ok_or_else(|| "未找到对应的账号记录".to_string())?
         .clone();
+      // Muse 网页模式禁止后台用 Rust 客户端发 Cookie 探测请求，避免触发 Meta TLS/UA 指纹风控
+      if key.provider_id.is_muse() && !acc.lightweight_chat {
+        return Ok(Self::snapshot_from_locked(&locked));
+      }
       let bound_thread_url = locked
         .store
         .cue_direct_chats

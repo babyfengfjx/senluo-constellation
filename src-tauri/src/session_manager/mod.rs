@@ -4916,6 +4916,7 @@ impl SessionManager {
           !a.provider_id.is_external()
             && !a.provider_id.is_gemini()
             && !a.provider_id.is_dot()
+            && !a.provider_id.is_muse()
             && a.auth_state == AuthState::Authenticated
         })
         .filter_map(|a| {

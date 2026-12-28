@@ -1060,6 +1060,19 @@ class AccountWebOverlayHost(
             destroySingleWebView(sameLiveEntry.view)
         }
 
+        // Muse 同出口 IP 隔离：若同代理/直连下有其他驻留中的 Muse 页面，打开新号前先释放旧号，避免同 IP 多号并发触发风控
+        if (spec.providerId == "muse") {
+            val sameProxyMuseKeys = hotPages.entries
+                .filter { (k, e) -> k != key && k.first == "muse" && e.proxyUrl == cleanedProxy }
+                .map { it.key }
+            for (evictKey in sameProxyMuseKeys) {
+                val evicted = hotPages.remove(evictKey)
+                if (evicted != null && evicted.view !== mainWebView) {
+                    destroySingleWebView(evicted.view)
+                }
+            }
+        }
+
         closePopupBtn.text = AccountSessionLanguage.text("关闭认证", "Close")
         downloadOpenBtn.text = AccountSessionLanguage.text("打开", "Open")
         downloadDirBtn.text = AccountSessionLanguage.text("下载目录", "Downloads")
