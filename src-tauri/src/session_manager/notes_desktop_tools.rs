@@ -3455,6 +3455,7 @@ impl SessionManager {
     isolate_same_proxy_keep_alive: Option<bool>,
     shared_ip_warning_enabled: Option<bool>,
     open_links_in_app: Option<bool>,
+    native_chrome_default: Option<bool>,
     max_warm_desktop_views: Option<u8>,
     idle_reclaim_mins: Option<u16>,
     silent_sync_interval_mins: Option<u16>,
@@ -3556,6 +3557,7 @@ impl SessionManager {
       let next_isolate = isolate_same_proxy_keep_alive.unwrap_or(previous.isolate_same_proxy_keep_alive);
       let next_shared_ip_warning = shared_ip_warning_enabled.unwrap_or(previous.shared_ip_warning_enabled);
       let next_open_links_in_app = open_links_in_app.unwrap_or(previous.open_links_in_app);
+      let next_native_chrome_default = native_chrome_default.unwrap_or(previous.native_chrome_default);
       let next_max_warm = max_warm_desktop_views
         .map(normalize_max_warm_desktop_views)
         .unwrap_or_else(|| normalize_max_warm_desktop_views(previous.max_warm_desktop_views));
@@ -3655,6 +3657,7 @@ impl SessionManager {
       locked.store.settings.isolate_same_proxy_keep_alive = next_isolate;
       locked.store.settings.shared_ip_warning_enabled = next_shared_ip_warning;
       locked.store.settings.open_links_in_app = next_open_links_in_app;
+      locked.store.settings.native_chrome_default = next_native_chrome_default;
       self.open_links_in_app.store(next_open_links_in_app, Ordering::SeqCst);
       locked.store.settings.max_warm_desktop_views = next_max_warm;
       locked.store.settings.idle_reclaim_mins = next_idle_reclaim;

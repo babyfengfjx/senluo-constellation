@@ -183,6 +183,8 @@ pub struct ManagerSnapshot {
   pub remote_control_sync_allowed: bool,
   #[serde(default)]
   pub cloud_account: crate::storage::CloudAccountSnapshot,
+  #[serde(default)]
+  pub native_chrome: crate::native_chrome::NativeChromeRuntimeInfo,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -496,6 +498,7 @@ pub(crate) struct InnerState {
   storage: AccountStorage,
   pub(crate) app_data_dir: PathBuf,
   pub(crate) store: AccountsStoreFile,
+  pub(crate) native_chrome: Arc<crate::native_chrome::NativeChromeManager>,
   conflicts: Vec<ConflictItem>,
   selected_provider_id: ProviderId,
   active_slot: Option<ActiveSessionSlot>,
@@ -1220,6 +1223,7 @@ pub struct SessionManager {
   #[cfg_attr(not(has_local_extensions), allow(dead_code))]
   pub(crate) im_channels: Arc<crate::im_channel::ImChannelRuntime>,
   self_hosted_rt: Arc<crate::self_hosted_sync::SelfHostedRealtimeRuntime>,
+  pub(crate) native_chrome: Arc<crate::native_chrome::NativeChromeManager>,
   group_stop_versions: std::sync::Mutex<HashMap<String, u64>>,
   in_flight_protocol_muse: std::sync::Mutex<HashMap<AccountKey, usize>>,
   pub(crate) inner: Mutex<InnerState>,
@@ -1396,6 +1400,8 @@ impl SessionManager {
     let initial_english = crate::welfare::detect_default_ui_english();
     crate::welfare::set_ui_language(initial_english);
 
+    let native_chrome = Arc::new(crate::native_chrome::NativeChromeManager::new());
+    let native_chrome_inner = Arc::clone(&native_chrome);
     Self {
       current_seq: Arc::new(AtomicU64::new(1)),
       active_view_id: Arc::new(AtomicU64::new(0)),
@@ -1460,12 +1466,14 @@ impl SessionManager {
       #[cfg(desktop)]
       im_channels,
       self_hosted_rt,
+      native_chrome,
       group_stop_versions: std::sync::Mutex::new(HashMap::new()),
       in_flight_protocol_muse: std::sync::Mutex::new(HashMap::new()),
       inner: Mutex::new(InnerState {
         storage: loaded.storage,
         app_data_dir,
         store: loaded.store,
+        native_chrome: native_chrome_inner,
         conflicts: loaded.conflicts,
         selected_provider_id: initial_provider,
         active_slot: None,
@@ -2905,6 +2913,7 @@ impl SessionManager {
 
     static SNAPSHOT_STATE_VERSION: std::sync::atomic::AtomicU64 =
       std::sync::atomic::AtomicU64::new(1);
+    let native_chrome_info = locked.native_chrome.runtime_info(active_account.as_ref());
 
     ManagerSnapshot {
       state_version: SNAPSHOT_STATE_VERSION.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
@@ -2951,6 +2960,7 @@ impl SessionManager {
         .store
         .cloud_account
         .to_snapshot(crate::self_hosted_sync::official_server_url().as_deref()),
+      native_chrome: native_chrome_info,
       remote_hosts: if crate::extensions::is_remote_control_sync_allowed(
         &locked.store.settings.webdav.url,
       ) {
@@ -4697,6 +4707,41 @@ impl SessionManager {
       .saturating_sub(top_phys)
       .saturating_sub(bottom_inset_phys);
 
+    let active_chrome_key = locked.active_slot.as_ref().and_then(|slot| {
+      if !slot.committed || locked.active_group_id.is_some() {
+        return None;
+      }
+      locked
+        .store
+        .accounts
+        .iter()
+        .find(|a| a.provider_id == slot.account_key.provider_id && a.uuid == slot.account_key.uuid)
+        .filter(|a| Self::uses_native_chrome(&locked.store.settings, a))
+        .map(|_| slot.account_key.clone())
+    });
+
+    let chrome_dock_rect = if right_phys > 1 && wv_height_phys > 1 {
+      main_win
+        .inner_position()
+        .ok()
+        .map(|pos| crate::native_chrome::DockRect {
+          x: pos.x + left_phys as i32,
+          y: pos.y + top_phys as i32,
+          width: right_phys as i32,
+          height: wv_height_phys as i32,
+        })
+    } else {
+      None
+    };
+    let chrome_blocked = locked.modal_active
+      || main_win.is_minimized().unwrap_or(false)
+      || !main_win.is_visible().unwrap_or(true)
+      || right_phys <= 1
+      || wv_height_phys <= 1;
+    locked
+      .native_chrome
+      .sync_layout(active_chrome_key.as_ref(), chrome_dock_rect, chrome_blocked);
+
     let active_committed_label = locked.active_slot.as_ref().and_then(|slot| {
       let hiding_native_stage = slot.account_key.provider_id.is_external()
         || locked
@@ -4704,7 +4749,9 @@ impl SessionManager {
           .accounts
           .iter()
           .find(|a| a.provider_id == slot.account_key.provider_id && a.uuid == slot.account_key.uuid)
-          .is_some_and(Self::uses_native_direct_stage);
+          .is_some_and(|a| {
+            Self::uses_native_direct_stage(a) || Self::uses_native_chrome(&locked.store.settings, a)
+          });
       let hiding_browser_wait = hiding_native_stage
         || (slot.account_key.provider_id.is_cue()
           && locked.cue_browser_waiting_uuid.as_deref() == Some(slot.account_key.uuid.as_str()))

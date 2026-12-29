@@ -797,6 +797,8 @@ pub struct AppSettings {
   pub shared_ip_warning_enabled: bool,
   #[serde(default = "default_true")]
   pub open_links_in_app: bool,
+  #[serde(default)]
+  pub native_chrome_default: bool,
   #[serde(default = "default_max_warm_desktop_views")]
   pub max_warm_desktop_views: u8,
   #[serde(default = "default_idle_reclaim_mins")]
@@ -881,6 +883,7 @@ impl Default for AppSettings {
       isolate_same_proxy_keep_alive: false,
       shared_ip_warning_enabled: true,
       open_links_in_app: true,
+      native_chrome_default: false,
       max_warm_desktop_views: default_max_warm_desktop_views(),
       idle_reclaim_mins: default_idle_reclaim_mins(),
       silent_sync_interval_mins: default_silent_sync_interval_mins(),
@@ -1134,6 +1137,8 @@ pub struct AccountRecord {
   pub cookie_session_only: bool,
   #[serde(default)]
   pub lightweight_chat: bool,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub use_native_chrome: Option<bool>,
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   pub cue_agents: Vec<CueAgentProfile>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2469,6 +2474,11 @@ fn migrate_from_value(root: impl std::borrow::Borrow<Value>) -> Result<(Accounts
         .and_then(|v| v.as_u64())
         .filter(|&v| v > 0);
 
+      let use_native_chrome = item_obj
+        .get("useNativeChrome")
+        .or_else(|| item_obj.get("use_native_chrome"))
+        .and_then(|v| v.as_bool());
+
       accounts.push(AccountRecord {
         provider_id,
         uuid,
@@ -2497,6 +2507,7 @@ fn migrate_from_value(root: impl std::borrow::Borrow<Value>) -> Result<(Accounts
         cookie_expires_at_ms,
         cookie_session_only,
         lightweight_chat,
+        use_native_chrome,
         cue_agents,
         active_cue_agent_uid,
         video_quota_cooldown_until_ms,
@@ -2615,6 +2626,13 @@ fn migrate_from_value(root: impl std::borrow::Borrow<Value>) -> Result<(Accounts
       .and_then(|v| v.as_bool())
     {
       settings.open_links_in_app = open_in_app;
+    }
+    if let Some(native_chrome_def) = settings_obj
+      .get("nativeChromeDefault")
+      .or_else(|| settings_obj.get("native_chrome_default"))
+      .and_then(|v| v.as_bool())
+    {
+      settings.native_chrome_default = native_chrome_def;
     }
     if let Some(max_warm) = settings_obj
       .get("maxWarmDesktopViews")

@@ -821,6 +821,7 @@ type ModalMode =
       isolateSameProxyKeepAlive: boolean;
       sharedIpWarningEnabled: boolean;
       openLinksInApp: boolean;
+      nativeChromeDefault: boolean;
       maxWarmDesktopViews: number;
       idleReclaimMins: number;
       silentSyncIntervalMins: number;
@@ -9660,6 +9661,14 @@ function renderDesktopDetailDrawer(
               : ""
           }
           <button class="wx-drawer-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-refresh-quota-uuid="${escapeHtml(acc.uuid)}" type="button">${tHtml("刷新额度与头像")}</button>
+          ${
+            state.platform === "windows" && acc.providerId !== "cue" && acc.providerId !== "dot" && acc.providerId !== "gemini"
+              ? (() => {
+                  const usingChrome = isAccountUsingNativeChrome(state, acc);
+                  return `<button class="wx-drawer-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-toggle-native-chrome-uuid="${escapeHtml(acc.uuid)}" data-native-chrome-next="${usingChrome ? "0" : "1"}" type="button">${usingChrome ? t("切换回内置隔离模式") : t("切换原装 Chrome 贴合模式")}</button>`;
+                })()
+              : ""
+          }
           <button class="wx-drawer-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-reload-uuid="${escapeHtml(acc.uuid)}" type="button">${tHtml("刷新账号页面")}</button>
           <button class="wx-drawer-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-relogin-uuid="${escapeHtml(acc.uuid)}" type="button">${tHtml("清理会话并重登")}</button>
           ${isAccountVideoCooled(acc) ? `<button class="wx-drawer-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-clear-video-cooldown="${escapeHtml(acc.uuid)}" type="button">${tHtml("解除视频冷却")}</button>` : ""}
@@ -9781,14 +9790,61 @@ function renderDesktopStageArea(
         ? t("独立代理")
         : "";
     const supportsLightweight = activeAcc.providerId === "xiaodou";
-    const modeHtml = supportsLightweight
-      ? `
+    const isChromeMode = isAccountUsingNativeChrome(state, activeAcc);
+    const chromeInfo = state.nativeChrome;
+    const chromeName = chromeInfo?.browserName || "Chrome";
+    const chromeDetached = Boolean(
+      chromeInfo?.activeKey &&
+      chromeInfo.activeKey.providerId === activeAcc.providerId &&
+      chromeInfo.activeKey.uuid === activeAcc.uuid &&
+      chromeInfo.activeDetached
+    );
+    const chromeRunning = Boolean(
+      chromeInfo?.activeKey &&
+      chromeInfo.activeKey.providerId === activeAcc.providerId &&
+      chromeInfo.activeKey.uuid === activeAcc.uuid &&
+      chromeInfo.activeRunning
+    );
+    const chromeErr =
+      chromeInfo?.activeKey &&
+      chromeInfo.activeKey.providerId === activeAcc.providerId &&
+      chromeInfo.activeKey.uuid === activeAcc.uuid
+        ? chromeInfo.activeError
+        : null;
+    const modeHtml = isChromeMode
+      ? `<span class="wx-stage-mode-pill chrome" title="${tHtml("原装浏览器独立目录与代理贴合运行，完整支持插件与多标签页")}">🌐 ${escapeHtml(t("原装 {0}", chromeName))}</span>`
+      : supportsLightweight
+        ? `
         <div class="wx-mode-seg" role="group" aria-label="${tHtml("对话模式切换")}">
           <button class="wx-mode-opt" data-provider-id="${escapeHtml(activeAcc.providerId)}" data-toggle-lightweight-uuid="${escapeHtml(activeAcc.uuid)}" data-lightweight-enabled="0" title="${tHtml("切换到轻量原生协议对话")}" type="button">${tHtml("⚡ 协议")}</button>
           <span class="wx-mode-opt active">${tHtml("网页")}</span>
         </div>
       `
-      : `<span class="wx-stage-mode-pill webview">${tHtml("网页隔离")}</span>`;
+        : `<span class="wx-stage-mode-pill webview">${tHtml("网页隔离")}</span>`;
+    const chromeStageBackdropHtml = isChromeMode
+      ? `
+        <div class="wx-chrome-stage-card">
+          <div class="wx-chrome-stage-title">🌐 ${escapeHtml(t("原装 {0} 贴合托管模式", chromeName))} · ${escapeHtml(localizeAccountAlias(activeAcc.alias))}</div>
+          <div class="wx-chrome-stage-sub">
+            ${
+              chromeErr
+                ? escapeHtml(chromeErr)
+                : chromeDetached
+                  ? tHtml("当前账号的独立 {0} 窗口已弹出为自由窗口，可随时点击下方按钮收回右侧贴合。", escapeHtml(chromeName))
+                  : chromeRunning
+                    ? tHtml("原装 {0} 窗口已就绪（支持安装 Muse 官方插件及全部扩展）。如窗口被遮挡，可点下方置顶。", escapeHtml(chromeName))
+                    : tHtml("正在拉起当前账号的独立 {0} 窗口（隔离配置目录 + 专属代理）…", escapeHtml(chromeName))
+            }
+          </div>
+          <div class="wx-chrome-stage-actions">
+            <button class="btn primary" data-provider-id="${escapeHtml(activeAcc.providerId)}" data-chrome-focus-uuid="${escapeHtml(activeAcc.uuid)}" type="button">${tHtml("置顶显示 {0}", escapeHtml(chromeName))}</button>
+            <button class="btn" data-provider-id="${escapeHtml(activeAcc.providerId)}" data-chrome-detach-uuid="${escapeHtml(activeAcc.uuid)}" data-chrome-detach-next="${chromeDetached ? "0" : "1"}" type="button">${chromeDetached ? t("收回贴合右侧") : t("弹出为独立窗口")}</button>
+            <button class="btn" data-provider-id="${escapeHtml(activeAcc.providerId)}" data-chrome-restart-uuid="${escapeHtml(activeAcc.uuid)}" type="button">${tHtml("重启 {0}", escapeHtml(chromeName))}</button>
+            <button class="btn" data-provider-id="${escapeHtml(activeAcc.providerId)}" data-toggle-native-chrome-uuid="${escapeHtml(activeAcc.uuid)}" data-native-chrome-next="0" type="button">${tHtml("切回内置隔离")}</button>
+          </div>
+        </div>
+      `
+      : "";
     return `
       <main class="wx-stage wx-stage-webview">
         <header class="wx-stage-header" data-wx-drag="1">
@@ -9814,15 +9870,30 @@ function renderDesktopStageArea(
                 ? `<button class="wx-hdr-btn icon-only danger" data-provider-id="${escapeHtml(activeAcc.providerId)}" data-remove-uuid="${escapeHtml(activeAcc.uuid)}" type="button" title="${tHtml("移除该账号")}">${ICON_TRASH}</button>`
                 : ""
             }
-            <button class="wx-hdr-btn" data-provider-id="${escapeHtml(activeAcc.providerId)}" data-refresh-quota-uuid="${escapeHtml(activeAcc.uuid)}" type="button" title="${tHtml("立即刷新当前账号的额度与头像并同步至云端")}">${tHtml("刷额度")}</button>
-            <button class="wx-hdr-btn icon-only" data-provider-id="${escapeHtml(activeAcc.providerId)}" data-reload-uuid="${escapeHtml(activeAcc.uuid)}" type="button" title="${tHtml("刷新网页")}">${ICON_REFRESH}</button>
+            ${
+              isChromeMode
+                ? `
+                  <button class="wx-hdr-btn" data-provider-id="${escapeHtml(activeAcc.providerId)}" data-chrome-detach-uuid="${escapeHtml(activeAcc.uuid)}" data-chrome-detach-next="${chromeDetached ? "0" : "1"}" type="button" title="${chromeDetached ? t("将独立 Chrome 收回贴合到右侧舞台") : t("将右侧 Chrome 弹出为独立大窗口")}">${chromeDetached ? t("收回贴合") : t("弹出独立")}</button>
+                  <button class="wx-hdr-btn" data-provider-id="${escapeHtml(activeAcc.providerId)}" data-chrome-restart-uuid="${escapeHtml(activeAcc.uuid)}" type="button" title="${tHtml("重新启动当前账号的独立 Chrome 窗口")}">${tHtml("重启")}</button>
+                  <button class="wx-hdr-btn" data-provider-id="${escapeHtml(activeAcc.providerId)}" data-toggle-native-chrome-uuid="${escapeHtml(activeAcc.uuid)}" data-native-chrome-next="0" type="button" title="${tHtml("切换回应用内置 WebView2 隔离模式")}">${tHtml("切回内置")}</button>
+                `
+                : `
+                  ${
+                    state.platform === "windows"
+                      ? `<button class="wx-hdr-btn" data-provider-id="${escapeHtml(activeAcc.providerId)}" data-toggle-native-chrome-uuid="${escapeHtml(activeAcc.uuid)}" data-native-chrome-next="1" type="button" title="${tHtml("切换使用原装 Chrome 贴合模式（支持安装 Muse 官方插件与多标签页）")}">🌐 ${tHtml("原装 Chrome")}</button>`
+                      : ""
+                  }
+                  <button class="wx-hdr-btn" data-provider-id="${escapeHtml(activeAcc.providerId)}" data-refresh-quota-uuid="${escapeHtml(activeAcc.uuid)}" type="button" title="${tHtml("立即刷新当前账号的额度与头像并同步至云端")}">${tHtml("刷额度")}</button>
+                  <button class="wx-hdr-btn icon-only" data-provider-id="${escapeHtml(activeAcc.providerId)}" data-reload-uuid="${escapeHtml(activeAcc.uuid)}" type="button" title="${tHtml("刷新网页")}">${ICON_REFRESH}</button>
+                `
+            }
             <button id="desktop-drawer-toggle-btn" class="wx-hdr-btn icon-only ${drawerOpen ? "active" : ""}" type="button" title="${drawerOpen ? t("收起详情面板") : t("展开详情面板")}">${ICON_MORE_DOTS}</button>
             ${renderDesktopLeftStageSplitBtn()}
             ${winControls}
           </div>
         </header>
         <div class="wx-stage-split">
-          <div class="wx-webview-mount-hole"></div>
+          <div class="wx-webview-mount-hole">${chromeStageBackdropHtml}</div>
           ${drawerOpen ? renderDesktopDetailDrawer(state, provider, false) : ""}
         </div>
       </main>
@@ -9856,6 +9927,21 @@ function renderDesktopStageArea(
 
 function isSameKey(a: AccountKey | null, b: AccountRecord): boolean {
   return Boolean(a && a.providerId === b.providerId && a.uuid === b.uuid);
+}
+
+function isAccountUsingNativeChrome(state: ManagerSnapshot, acc: AccountRecord): boolean {
+  if (state.platform !== "windows") return false;
+  if (
+    acc.providerId === "cue" ||
+    acc.providerId === "dot" ||
+    acc.providerId === "gemini" ||
+    (acc.providerId === "xiaodou" && Boolean(acc.lightweightChat))
+  ) {
+    return false;
+  }
+  return acc.useNativeChrome != null
+    ? Boolean(acc.useNativeChrome)
+    : Boolean(state.settings.nativeChromeDefault);
 }
 
 function sameAccountKey(a: AccountKey, b: AccountKey): boolean {
@@ -13488,6 +13574,15 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
         </label>
         <div class="modal-hint">${tHtml("开启后，点击对话内的外部网页链接会在当前账号的独立隔离环境与代理内打开（支持随时一键切换「外部浏览器打开」），减少跨环境跳转风控；关闭后直接调用系统/手机浏览器。")}</div>
       </div>
+      ${state.platform === "windows" ? `
+      <div class="setting-field">
+        <label class="setting-row" for="modal-native-chrome-default-checkbox">
+          <span class="setting-label">${tHtml("默认使用原装 Chrome 贴合托管模式")}</span>
+          <input id="modal-native-chrome-default-checkbox" class="setting-checkbox" type="checkbox" ${modal.nativeChromeDefault ? "checked" : ""} ${saving ? "disabled" : ""} />
+        </label>
+        <div class="modal-hint">${tHtml("开启后，网页账号默认以本机原装 Chrome 独立配置目录与专属代理启动，并自动贴合在右侧区域（完整支持安装 Muse 官方插件与多标签页，0 风控）；也可在单个账号顶栏随时切换。")}</div>
+      </div>
+      ` : ""}
       <div class="appearance-section">
         <div class="appearance-row-head">
           <div>
@@ -27265,6 +27360,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       isolateSameProxyKeepAlive: Boolean(state.settings.isolateSameProxyKeepAlive),
       sharedIpWarningEnabled: state.settings.sharedIpWarningEnabled ?? true,
       openLinksInApp: state.settings.openLinksInApp ?? true,
+      nativeChromeDefault: Boolean(state.settings.nativeChromeDefault),
       maxWarmDesktopViews: Math.max(
         2,
         Math.min(
@@ -31483,6 +31579,56 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     });
   });
 
+  document.querySelectorAll<HTMLElement>("[data-toggle-native-chrome-uuid]").forEach((btn) => {
+    btn.addEventListener("click", async (ev) => {
+      ev.stopPropagation();
+      const uuid = btn.dataset.toggleNativeChromeUuid;
+      if (!uuid) return;
+      const targetPid = resolveElementProviderId(btn, provider.id);
+      const nextEnabled = btn.dataset.nativeChromeNext === "1";
+      await callCommand("set_account_native_chrome", {
+        providerId: targetPid,
+        uuid,
+        enabled: nextEnabled,
+      });
+    });
+  });
+
+  document.querySelectorAll<HTMLElement>("[data-chrome-detach-uuid]").forEach((btn) => {
+    btn.addEventListener("click", async (ev) => {
+      ev.stopPropagation();
+      const uuid = btn.dataset.chromeDetachUuid;
+      if (!uuid) return;
+      const targetPid = resolveElementProviderId(btn, provider.id);
+      const nextDetached = btn.dataset.chromeDetachNext === "1";
+      await callCommand("set_native_chrome_detached", {
+        providerId: targetPid,
+        uuid,
+        detached: nextDetached,
+      });
+    });
+  });
+
+  document.querySelectorAll<HTMLElement>("[data-chrome-focus-uuid]").forEach((btn) => {
+    btn.addEventListener("click", async (ev) => {
+      ev.stopPropagation();
+      const uuid = btn.dataset.chromeFocusUuid;
+      if (!uuid) return;
+      const targetPid = resolveElementProviderId(btn, provider.id);
+      await callCommand("focus_native_chrome", { providerId: targetPid, uuid });
+    });
+  });
+
+  document.querySelectorAll<HTMLElement>("[data-chrome-restart-uuid]").forEach((btn) => {
+    btn.addEventListener("click", async (ev) => {
+      ev.stopPropagation();
+      const uuid = btn.dataset.chromeRestartUuid;
+      if (!uuid) return;
+      const targetPid = resolveElementProviderId(btn, provider.id);
+      await callCommand("restart_native_chrome", { providerId: targetPid, uuid });
+    });
+  });
+
   document.querySelectorAll<HTMLElement>("[data-reload-uuid]").forEach((btn) => {
     btn.addEventListener("click", async (ev) => {
       ev.stopPropagation();
@@ -32544,6 +32690,11 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   document.querySelector<HTMLInputElement>("#modal-open-links-in-app-checkbox")?.addEventListener("change", (ev) => {
     if (modal.kind === "settings") {
       modal.openLinksInApp = (ev.currentTarget as HTMLInputElement).checked;
+    }
+  });
+  document.querySelector<HTMLInputElement>("#modal-native-chrome-default-checkbox")?.addEventListener("change", (ev) => {
+    if (modal.kind === "settings") {
+      modal.nativeChromeDefault = (ev.currentTarget as HTMLInputElement).checked;
     }
   });
   document.querySelector<HTMLInputElement>("#modal-protocol-transport-checkbox")?.addEventListener("change", (ev) => {
@@ -35305,6 +35456,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
           isolateSameProxyKeepAlive: currentModal.isolateSameProxyKeepAlive,
           sharedIpWarningEnabled: currentModal.sharedIpWarningEnabled,
           openLinksInApp: currentModal.openLinksInApp,
+          nativeChromeDefault: currentModal.nativeChromeDefault,
           maxWarmDesktopViews: currentModal.maxWarmDesktopViews,
           idleReclaimMins: currentModal.idleReclaimMins,
           silentSyncIntervalMins: 0,

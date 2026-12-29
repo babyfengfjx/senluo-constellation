@@ -10,6 +10,7 @@ mod hot_update;
 mod im_channel;
 #[cfg(desktop)]
 mod mcp_bridge;
+mod native_chrome;
 mod note_agent;
 mod observability;
 mod platform;
@@ -1726,6 +1727,64 @@ async fn refresh_account_quota_now(
 }
 
 #[tauri::command]
+async fn set_account_native_chrome(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  provider_id: String,
+  uuid: String,
+  enabled: Option<bool>,
+) -> Result<ManagerSnapshot, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以切换原装 Chrome 模式".to_string());
+  }
+  mgr.set_account_native_chrome(&app, &provider_id, &uuid, enabled).await
+}
+
+#[tauri::command]
+async fn set_native_chrome_detached(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  provider_id: String,
+  uuid: String,
+  detached: bool,
+) -> Result<ManagerSnapshot, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以切换 Chrome 贴合状态".to_string());
+  }
+  mgr.set_native_chrome_detached(&app, &provider_id, &uuid, detached).await
+}
+
+#[tauri::command]
+async fn focus_native_chrome(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  provider_id: String,
+  uuid: String,
+) -> Result<ManagerSnapshot, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以置顶 Chrome 窗口".to_string());
+  }
+  mgr.focus_native_chrome(&app, &provider_id, &uuid).await
+}
+
+#[tauri::command]
+async fn restart_native_chrome(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  provider_id: String,
+  uuid: String,
+) -> Result<ManagerSnapshot, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以重启 Chrome 窗口".to_string());
+  }
+  mgr.restart_native_chrome(&app, &provider_id, &uuid).await
+}
+
+#[tauri::command]
 async fn clear_account_data(
   app: AppHandle,
   mgr: State<'_, Arc<SessionManager>>,
@@ -1869,6 +1928,7 @@ async fn update_app_settings(
   isolate_same_proxy_keep_alive: Option<bool>,
   shared_ip_warning_enabled: Option<bool>,
   open_links_in_app: Option<bool>,
+  native_chrome_default: Option<bool>,
   max_warm_desktop_views: Option<u8>,
   idle_reclaim_mins: Option<u16>,
   silent_sync_interval_mins: Option<u16>,
@@ -1908,6 +1968,7 @@ async fn update_app_settings(
       isolate_same_proxy_keep_alive,
       shared_ip_warning_enabled,
       open_links_in_app,
+      native_chrome_default,
       max_warm_desktop_views,
       idle_reclaim_mins,
       silent_sync_interval_mins,
@@ -4300,6 +4361,9 @@ pub fn run() {
               if let Some(win) = app_handle.get_window("main") {
                 save_desktop_window_state(&win, &win_state_path_tray);
               }
+              if let Some(mgr) = app_handle.try_state::<Arc<SessionManager>>() {
+                mgr.close_all_native_chrome_on_exit();
+              }
               QUIT_REQUESTED.store(true, Ordering::SeqCst);
               app_handle.exit(0);
             }
@@ -4594,6 +4658,18 @@ pub fn run() {
         let save_win_seq = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let win_state_path_evt = win_state_path.clone();
         main_window.on_window_event(move |event| match event {
+          tauri::WindowEvent::Moved(_) => {
+            let seq = resize_seq.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
+            let seq_ref = Arc::clone(&resize_seq);
+            let app_inner = app_for_resize.clone();
+            let mgr_inner = Arc::clone(&mgr_for_resize);
+            tauri::async_runtime::spawn(async move {
+              tokio::time::sleep(std::time::Duration::from_millis(12)).await;
+              if seq_ref.load(Ordering::SeqCst) == seq {
+                mgr_inner.recompute_desktop_bounds(&app_inner).await;
+              }
+            });
+          }
           tauri::WindowEvent::Resized(_)
           | tauri::WindowEvent::ScaleFactorChanged { .. } => {
             #[cfg(target_os = "macos")]
@@ -4649,9 +4725,12 @@ pub fn run() {
             if !QUIT_REQUESTED.load(Ordering::SeqCst) && mgr_for_resize.minimize_to_tray_enabled() {
               api.prevent_close();
               mgr_for_resize.set_main_window_focused(false);
+              mgr_for_resize.hide_native_chrome_for_tray();
               if let Some(win) = app_for_resize.get_window("main") {
                 let _ = win.hide();
               }
+            } else {
+              mgr_for_resize.close_all_native_chrome_on_exit();
             }
           }
           _ => {}
@@ -4791,6 +4870,10 @@ pub fn run() {
       reorder_group_chats,
       reload_account,
       refresh_account_quota_now,
+      set_account_native_chrome,
+      set_native_chrome_detached,
+      focus_native_chrome,
+      restart_native_chrome,
       clear_account_data,
       clear_account_video_cooldown,
       set_user_avatar,

@@ -4654,6 +4654,7 @@ default            192.168.1.1        UGScIg                en0
       cookie_expires_at_ms: None,
       cookie_session_only: false,
       lightweight_chat: false,
+      use_native_chrome: None,
       cue_agents: Vec::new(),
       active_cue_agent_uid: None,
       video_quota_cooldown_until_ms: None,

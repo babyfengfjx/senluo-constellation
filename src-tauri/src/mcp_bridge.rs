@@ -2647,6 +2647,7 @@ mod tests {
       cookie_expires_at_ms: Some(123456),
       cookie_session_only: false,
       lightweight_chat: false,
+      use_native_chrome: None,
       cue_agents: vec![],
       active_cue_agent_uid: None,
       video_quota_cooldown_until_ms: None,

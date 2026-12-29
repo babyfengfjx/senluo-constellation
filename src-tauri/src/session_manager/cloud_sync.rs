@@ -405,6 +405,7 @@ impl SessionManager {
             isolate_same_proxy_keep_alive: Some(s.isolate_same_proxy_keep_alive),
             shared_ip_warning_enabled: Some(s.shared_ip_warning_enabled),
             open_links_in_app: Some(s.open_links_in_app),
+            native_chrome_default: Some(s.native_chrome_default),
             max_warm_desktop_views: Some(s.max_warm_desktop_views),
             idle_reclaim_mins: Some(s.idle_reclaim_mins),
             silent_sync_interval_mins: Some(s.silent_sync_interval_mins),
@@ -2147,6 +2148,9 @@ impl SessionManager {
             if let Some(v) = prefs.open_links_in_app {
               s.open_links_in_app = v;
               self.open_links_in_app.store(v, Ordering::SeqCst);
+            }
+            if let Some(v) = prefs.native_chrome_default {
+              s.native_chrome_default = v;
             }
             if let Some(v) = prefs.max_warm_desktop_views {
               s.max_warm_desktop_views = crate::storage::normalize_max_warm_desktop_views(v);

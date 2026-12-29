@@ -355,6 +355,7 @@ impl SessionManager {
         cookie_expires_at_ms: None,
         cookie_session_only: false,
         lightweight_chat: provider_id.is_xiaodou() || provider_id.is_dot(),
+        use_native_chrome: None,
         cue_agents: Vec::new(),
         active_cue_agent_uid: None,
         video_quota_cooldown_until_ms: None,
@@ -3548,6 +3549,7 @@ impl SessionManager {
     }
 
     for key in &normalized_keys {
+      self.native_chrome.close_account(key);
       self.invalidate_sync_cookie_cache(key);
       if key.provider_id.is_cue() {
         self.stop_cue_realtime_listener(&key.uuid);
@@ -3726,6 +3728,7 @@ impl SessionManager {
       provider_id: provider_id.clone(),
       uuid: uuid.clone(),
     };
+    self.native_chrome.close_account(&key);
     self.invalidate_sync_cookie_cache(&key);
     if provider_id.is_cue() {
       self.stop_cue_realtime_listener(&uuid);

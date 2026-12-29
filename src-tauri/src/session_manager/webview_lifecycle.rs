@@ -1211,6 +1211,33 @@ impl SessionManager {
             }
             return Ok(snap);
           }
+          if Self::uses_native_chrome(&locked.store.settings, &acc) {
+            // 原装 Chrome 贴合托管模式：先关闭同账号可能残留的内置 WebView2，避免双端同时在线互顶 Token
+            if let Some(entry) = locked.warm_pool.remove(&key) {
+              Self::close_warm_entry(app, entry);
+            }
+            let vid = self.view_counter.fetch_add(1, Ordering::SeqCst);
+            locked.active_slot = Some(ActiveSessionSlot {
+              account_key: key.clone(),
+              view_instance_id: vid,
+              switch_seq: next_seq,
+              committed: true,
+            });
+            self.active_view_id.store(vid, Ordering::SeqCst);
+            locked.store.last_committed = Some(key.clone());
+            let _ = locked.persist_metadata();
+            if let Some(main_win) = app.get_window("main") {
+              let _ = main_win.set_title(&format!(
+                "{} · {} (Chrome)",
+                spec.info.short_name, acc.alias
+              ));
+            }
+            Self::apply_desktop_layout_locked(app, &locked);
+            let snap = Self::snapshot_from_locked(&locked);
+            drop(locked);
+            self.spawn_launch_native_chrome(app.clone(), key.clone());
+            return Ok(snap);
+          }
           // 同 IP 下 Windows 优先用 WebView2 原生 TrySuspend 冻结旧页面（保留在内存热池，切回 <50ms 零重载，且零后台 JS 心跳）
           if locked.store.settings.isolate_same_proxy_keep_alive || key.provider_id.is_muse() {
             #[cfg(windows)]
@@ -7044,5 +7071,277 @@ impl SessionManager {
       let _ = (app, key);
       Ok(self.get_snapshot().await)
     }
+  }
+
+  pub(super) fn uses_native_chrome(settings: &AppSettings, acc: &AccountRecord) -> bool {
+    #[cfg(windows)]
+    {
+      if Self::uses_native_direct_stage(acc) || acc.provider_id.is_external() {
+        return false;
+      }
+      acc.use_native_chrome.unwrap_or(settings.native_chrome_default)
+    }
+    #[cfg(not(windows))]
+    {
+      let _ = (settings, acc);
+      false
+    }
+  }
+
+  #[cfg(desktop)]
+  fn compute_native_chrome_dock_rect(
+    app: &AppHandle,
+    locked: &InnerState,
+  ) -> Option<crate::native_chrome::DockRect> {
+    let main_win = app.get_window("main")?;
+    let phys_size = main_win.inner_size().ok()?;
+    if phys_size.width == 0 || phys_size.height == 0 {
+      return None;
+    }
+    let scale = main_win.scale_factor().ok()?;
+    let (win_w, win_h) = (
+      (phys_size.width as f64) / scale,
+      (phys_size.height as f64) / scale,
+    );
+    let zoom_x = locked.desktop_css_zoom_x.clamp(0.7, 1.6);
+    let zoom_y = locked.desktop_css_zoom_y.clamp(0.7, 1.6);
+    let left_pane_w = (locked.desktop_left_pane_width * zoom_x).clamp(0.0, (win_w - 240.0).max(0.0));
+    let top_offset_w = (locked.desktop_top_offset * zoom_y).clamp(0.0, (win_h - 120.0).max(0.0));
+    let left_phys = ((left_pane_w * scale).round().max(0.0) as u32).min(phys_size.width);
+    let top_phys = ((top_offset_w * scale).round().max(0.0) as u32).min(phys_size.height);
+    let right_inset_phys = ((locked.desktop_right_inset * zoom_x * scale).round().max(0.0) as u32)
+      .min(phys_size.width.saturating_sub(left_phys));
+    let bottom_inset_phys = ((locked.desktop_bottom_inset * zoom_y * scale).round().max(0.0) as u32)
+      .min(phys_size.height.saturating_sub(top_phys));
+    let drawer_w = DESKTOP_RIGHT_DRAWER_WIDTH * zoom_x;
+    let right_inset_logical = locked.desktop_right_inset * zoom_x;
+    let drawer_open =
+      locked.desktop_drawer_open && (win_w - left_pane_w - right_inset_logical) >= 605.0;
+    let drawer_phys = if drawer_open {
+      ((drawer_w * scale).round().max(0.0) as u32)
+        .min(phys_size.width.saturating_sub(left_phys).saturating_sub(right_inset_phys))
+    } else {
+      0
+    };
+    let right_phys = phys_size
+      .width
+      .saturating_sub(left_phys)
+      .saturating_sub(drawer_phys)
+      .saturating_sub(right_inset_phys);
+    let wv_height_phys = phys_size
+      .height
+      .saturating_sub(top_phys)
+      .saturating_sub(bottom_inset_phys);
+    if right_phys <= 1 || wv_height_phys <= 1 {
+      return None;
+    }
+    let pos = main_win.inner_position().ok()?;
+    Some(crate::native_chrome::DockRect {
+      x: pos.x + left_phys as i32,
+      y: pos.y + top_phys as i32,
+      width: right_phys as i32,
+      height: wv_height_phys as i32,
+    })
+  }
+
+  #[cfg(desktop)]
+  pub(super) fn spawn_launch_native_chrome(self: &Arc<Self>, app: AppHandle, key: AccountKey) {
+    let mgr = Arc::clone(self);
+    tauri::async_runtime::spawn(async move {
+      let launch_info = {
+        let locked = mgr.inner.lock().await;
+        let Some(acc) = locked
+          .store
+          .accounts
+          .iter()
+          .find(|a| a.provider_id == key.provider_id && a.uuid == key.uuid)
+        else {
+          return;
+        };
+        let Some(spec) = resolve_provider(&key.provider_id) else {
+          return;
+        };
+        let proxy_url = Self::resolve_account_effective_proxy(&locked.store, acc)
+          .ok()
+          .flatten();
+        let rect = Self::compute_native_chrome_dock_rect(&app, &locked);
+        let should_show = !locked.modal_active
+          && locked.active_group_id.is_none()
+          && locked
+            .active_slot
+            .as_ref()
+            .is_some_and(|s| s.committed && s.account_key == key);
+        (
+          locked.app_data_dir.clone(),
+          spec.info.entry_url,
+          proxy_url,
+          rect,
+          should_show,
+        )
+      };
+      let (app_data_dir, entry_url, proxy_url, rect, should_show) = launch_info;
+      let res = mgr
+        .native_chrome
+        .ensure_and_show(
+          key.clone(),
+          &app_data_dir,
+          &entry_url,
+          proxy_url.as_ref(),
+          rect,
+          should_show,
+        )
+        .await;
+      let snap = {
+        let mut locked = mgr.inner.lock().await;
+        if let Err(err) = res {
+          locked.notice = Some(err);
+        } else {
+          Self::apply_desktop_layout_locked(&app, &locked);
+        }
+        Self::snapshot_from_locked(&locked)
+      };
+      mgr.emit_snapshot(&app, &snap);
+    });
+  }
+
+  pub async fn set_account_native_chrome(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    raw_provider: &str,
+    raw_uuid: &str,
+    enabled: Option<bool>,
+  ) -> Result<ManagerSnapshot, String> {
+    let provider_id = ProviderId::parse(raw_provider).ok_or_else(|| "无效的服务标识".to_string())?;
+    let uuid = normalize_uuid(raw_uuid).ok_or_else(|| "无效的账号 UUID".to_string())?;
+    let key = AccountKey {
+      provider_id: provider_id.clone(),
+      uuid: uuid.clone(),
+    };
+
+    let (became_chrome, is_active) = {
+      let mut locked = self.inner.lock().await;
+      let default_chrome = locked.store.settings.native_chrome_default;
+      let previous = locked.store.clone();
+      let Some(acc) = locked
+        .store
+        .accounts
+        .iter_mut()
+        .find(|a| a.provider_id == provider_id && a.uuid == uuid)
+      else {
+        return Err("未找到该账号".to_string());
+      };
+      acc.use_native_chrome = enabled;
+      let eff = acc.use_native_chrome.unwrap_or(default_chrome);
+      if let Err(err) = locked.persist_metadata() {
+        locked.store = previous;
+        return Err(err);
+      }
+      drop(previous);
+      self.mark_store_dirty();
+      let active = locked
+        .active_slot
+        .as_ref()
+        .is_some_and(|s| s.account_key == key);
+      #[cfg(desktop)]
+      if eff {
+        if let Some(entry) = locked.warm_pool.remove(&key) {
+          Self::close_warm_entry(app, entry);
+        }
+      } else {
+        self.native_chrome.close_account(&key);
+      }
+      (eff, active)
+    };
+
+    #[cfg(desktop)]
+    if is_active {
+      {
+        let mut locked = self.inner.lock().await;
+        locked.active_slot = None;
+      }
+      let _ = became_chrome;
+      return self.switch_account_internal(app, key, false).await;
+    }
+
+    let _ = (became_chrome, is_active);
+    let snap = self.get_snapshot().await;
+    self.emit_snapshot(app, &snap);
+    Ok(snap)
+  }
+
+  pub async fn set_native_chrome_detached(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    raw_provider: &str,
+    raw_uuid: &str,
+    detached: bool,
+  ) -> Result<ManagerSnapshot, String> {
+    let provider_id = ProviderId::parse(raw_provider).ok_or_else(|| "无效的服务标识".to_string())?;
+    let uuid = normalize_uuid(raw_uuid).ok_or_else(|| "无效的账号 UUID".to_string())?;
+    let key = AccountKey { provider_id, uuid };
+    #[cfg(desktop)]
+    {
+      let dock_rect = {
+        let locked = self.inner.lock().await;
+        Self::compute_native_chrome_dock_rect(app, &locked)
+      };
+      let updated = self.native_chrome.set_detached(&key, detached, dock_rect);
+      if !updated {
+        self.spawn_launch_native_chrome(app.clone(), key);
+      }
+    }
+    #[cfg(not(desktop))]
+    let _ = (key, detached);
+    let snap = self.get_snapshot().await;
+    self.emit_snapshot(app, &snap);
+    Ok(snap)
+  }
+
+  pub async fn focus_native_chrome(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    raw_provider: &str,
+    raw_uuid: &str,
+  ) -> Result<ManagerSnapshot, String> {
+    let provider_id = ProviderId::parse(raw_provider).ok_or_else(|| "无效的服务标识".to_string())?;
+    let uuid = normalize_uuid(raw_uuid).ok_or_else(|| "无效的账号 UUID".to_string())?;
+    let key = AccountKey { provider_id, uuid };
+    #[cfg(desktop)]
+    {
+      if !self.native_chrome.focus_account(&key) {
+        self.spawn_launch_native_chrome(app.clone(), key);
+      }
+    }
+    #[cfg(not(desktop))]
+    let _ = key;
+    let snap = self.get_snapshot().await;
+    self.emit_snapshot(app, &snap);
+    Ok(snap)
+  }
+
+  pub async fn restart_native_chrome(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    raw_provider: &str,
+    raw_uuid: &str,
+  ) -> Result<ManagerSnapshot, String> {
+    let provider_id = ProviderId::parse(raw_provider).ok_or_else(|| "无效的服务标识".to_string())?;
+    let uuid = normalize_uuid(raw_uuid).ok_or_else(|| "无效的账号 UUID".to_string())?;
+    let key = AccountKey { provider_id, uuid };
+    self.native_chrome.close_account(&key);
+    tokio::time::sleep(std::time::Duration::from_millis(280)).await;
+    #[cfg(desktop)]
+    self.spawn_launch_native_chrome(app.clone(), key);
+    let snap = self.get_snapshot().await;
+    self.emit_snapshot(app, &snap);
+    Ok(snap)
+  }
+
+  pub fn hide_native_chrome_for_tray(&self) {
+    self.native_chrome.hide_all_docked();
+  }
+
+  pub fn close_all_native_chrome_on_exit(&self) {
+    self.native_chrome.close_all_docked_on_exit();
   }
 }

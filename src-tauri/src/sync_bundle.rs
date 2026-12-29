@@ -60,6 +60,8 @@ pub struct SyncAppPreferences {
   pub shared_ip_warning_enabled: Option<bool>,
   #[serde(default)]
   pub open_links_in_app: Option<bool>,
+  #[serde(default)]
+  pub native_chrome_default: Option<bool>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub max_warm_desktop_views: Option<u8>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2837,6 +2839,7 @@ mod tests {
         cookie_expires_at_ms: None,
         cookie_session_only: false,
         lightweight_chat: false,
+        use_native_chrome: None,
         cue_agents: Vec::new(),
         active_cue_agent_uid: None,
         video_quota_cooldown_until_ms: None,

@@ -21471,3 +21471,43 @@ html[data-theme="dark"] .pool-warn-hint {
   opacity: 1;
   text-decoration: underline;
 }
+
+.wx-stage-mode-pill.chrome {
+  background: rgba(16, 185, 129, 0.16);
+  color: #34d399;
+  border: 1px solid rgba(16, 185, 129, 0.34);
+}
+
+.wx-chrome-stage-card {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: 28px;
+  text-align: center;
+  box-sizing: border-box;
+}
+
+.wx-chrome-stage-title {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.wx-chrome-stage-sub {
+  max-width: 480px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text-secondary);
+}
+
+.wx-chrome-stage-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+  margin-top: 4px;
+}

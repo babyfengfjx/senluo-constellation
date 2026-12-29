@@ -359,6 +359,7 @@ export interface AppSettings {
   isolateSameProxyKeepAlive: boolean;
   sharedIpWarningEnabled?: boolean;
   openLinksInApp?: boolean;
+  nativeChromeDefault?: boolean;
   maxWarmDesktopViews?: number;
   idleReclaimMins?: number;
   silentSyncIntervalMins: number;
@@ -526,6 +527,7 @@ export interface AccountRecord {
   cookieExpiresAtMs: number | null;
   cookieSessionOnly: boolean;
   lightweightChat?: boolean;
+  useNativeChrome?: boolean | null;
   cueAgents?: CueAgentProfile[];
   activeCueAgentUid?: string | null;
   videoQuotaCooldownUntilMs?: number | null;
@@ -874,6 +876,16 @@ export interface AccountPageError {
   message: string;
 }
 
+export interface NativeChromeRuntimeInfo {
+  available: boolean;
+  browserName: string;
+  activeKey: AccountKey | null;
+  activeRunning: boolean;
+  activeDetached: boolean;
+  activeError: string | null;
+  runningKeys: AccountKey[];
+}
+
 export interface ManagerSnapshot {
   stateVersion?: number;
   platform: string;
@@ -915,6 +927,7 @@ export interface ManagerSnapshot {
   remoteHosts?: RemoteHostPresence[];
   remoteControlSyncAllowed?: boolean;
   cloudAccount?: CloudAccountSnapshot;
+  nativeChrome?: NativeChromeRuntimeInfo;
 }
 
 export interface UpdateCheckResult {
