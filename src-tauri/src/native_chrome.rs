@@ -31,6 +31,7 @@ struct HostedChromeEntry {
   #[allow(dead_code)]
   pid: u32,
   hwnd: isize,
+  owner_hwnd: isize,
   detached: bool,
   proxy_signature: String,
   last_applied_rect: Option<(i32, i32, i32, i32, bool)>,
@@ -210,9 +211,25 @@ impl NativeChromeManager {
   }
 
   #[cfg(windows)]
-  fn apply_hwnd_dock(raw_hwnd: isize, rect: DockRect, activate: bool) {
+  fn set_hwnd_owner(raw_hwnd: isize, owner_hwnd: isize) {
     if raw_hwnd == 0 {
       return;
+    }
+    unsafe {
+      use windows::Win32::Foundation::HWND;
+      use windows::Win32::UI::WindowsAndMessaging::{SetWindowLongPtrW, GWLP_HWNDPARENT};
+      let hwnd = HWND(raw_hwnd as *mut core::ffi::c_void);
+      let _ = SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, owner_hwnd);
+    }
+  }
+
+  #[cfg(windows)]
+  fn apply_hwnd_dock(raw_hwnd: isize, owner_hwnd: isize, rect: DockRect, activate: bool) {
+    if raw_hwnd == 0 {
+      return;
+    }
+    if owner_hwnd != 0 {
+      Self::set_hwnd_owner(raw_hwnd, owner_hwnd);
     }
     unsafe {
       use windows::Win32::Foundation::HWND;
@@ -224,10 +241,12 @@ impl NativeChromeManager {
       if IsIconic(hwnd).as_bool() {
         let _ = ShowWindow(hwnd, SW_RESTORE);
       }
-      // 补偿 Windows 10/11 Chrome 隐形阴影边框（左右底约 7px），使可见区域贴合右侧舞台
-      let x = rect.x - 7;
+      // 补偿 Windows 10/11 Chrome 隐形阴影边框（左右底约 7px）；
+      // 沉浸全屏模式下（rect.x 贴近屏幕左侧 <= 24px）保留左侧边缘不被阴影吃掉，确保鼠标靠左能触发账号切换抽屉
+      let left_pad = if rect.x <= 24 { 0 } else { 7 };
+      let x = rect.x - left_pad;
       let y = rect.y;
-      let w = (rect.width + 14).max(320);
+      let w = (rect.width + left_pad + 7).max(320);
       let h = (rect.height + 7).max(240);
       let flags = if activate {
         SWP_SHOWWINDOW
@@ -294,12 +313,21 @@ impl NativeChromeManager {
     app_data_dir: &Path,
     entry_url: &str,
     proxy_url: Option<&url::Url>,
+    owner_hwnd: isize,
     initial_rect: Option<DockRect>,
     should_show_now: bool,
   ) -> Result<(), String> {
     #[cfg(not(windows))]
     {
-      let _ = (key, app_data_dir, entry_url, proxy_url, initial_rect, should_show_now);
+      let _ = (
+        key,
+        app_data_dir,
+        entry_url,
+        proxy_url,
+        owner_hwnd,
+        initial_rect,
+        should_show_now,
+      );
       return Err("原装 Chrome 贴合托管模式仅支持 Windows 桌面端".to_string());
     }
 
@@ -354,7 +382,7 @@ impl NativeChromeManager {
           Self::focus_hwnd(hwnd);
         } else if should_show_now {
           if let Some(rect) = initial_rect {
-            Self::apply_hwnd_dock(hwnd, rect, false);
+            Self::apply_hwnd_dock(hwnd, owner_hwnd, rect, false);
           }
         }
         return Ok(());
@@ -435,6 +463,7 @@ impl NativeChromeManager {
           HostedChromeEntry {
             pid: child_pid,
             hwnd,
+            owner_hwnd,
             detached: false,
             proxy_signature: proxy_sig,
             last_applied_rect: None,
@@ -445,9 +474,12 @@ impl NativeChromeManager {
 
       if still_active && should_show_now {
         if let Some(rect) = initial_rect {
-          Self::apply_hwnd_dock(hwnd, rect, false);
+          Self::apply_hwnd_dock(hwnd, owner_hwnd, rect, false);
         }
       } else {
+        if owner_hwnd != 0 {
+          Self::set_hwnd_owner(hwnd, owner_hwnd);
+        }
         Self::hide_hwnd(hwnd);
       }
 
@@ -467,13 +499,14 @@ impl NativeChromeManager {
 
   pub fn sync_layout(
     &self,
+    owner_hwnd: isize,
     active_chrome_key: Option<&AccountKey>,
     dock_rect: Option<DockRect>,
     blocked_or_hidden: bool,
   ) {
     #[cfg(not(windows))]
     {
-      let _ = (active_chrome_key, dock_rect, blocked_or_hidden);
+      let _ = (owner_hwnd, active_chrome_key, dock_rect, blocked_or_hidden);
     }
     #[cfg(windows)]
     {
@@ -482,7 +515,7 @@ impl NativeChromeManager {
       guard.active_key = active_chrome_key.cloned();
 
       let mut to_hide: Vec<isize> = Vec::new();
-      let mut to_dock: Option<(isize, DockRect)> = None;
+      let mut to_dock: Option<(isize, isize, DockRect)> = None;
 
       for (k, entry) in guard.entries.iter_mut() {
         if entry.detached {
@@ -491,9 +524,15 @@ impl NativeChromeManager {
         let is_target = active_chrome_key == Some(k);
         if is_target && !blocked_or_hidden {
           if let Some(rect) = dock_rect {
+            let need_owner = if owner_hwnd != 0 && entry.owner_hwnd != owner_hwnd {
+              entry.owner_hwnd = owner_hwnd;
+              owner_hwnd
+            } else {
+              0
+            };
             let sig = (rect.x, rect.y, rect.width, rect.height, true);
             entry.last_applied_rect = Some(sig);
-            to_dock = Some((entry.hwnd, rect));
+            to_dock = Some((entry.hwnd, need_owner, rect));
           } else {
             entry.last_applied_rect = None;
             to_hide.push(entry.hwnd);
@@ -510,16 +549,22 @@ impl NativeChromeManager {
       for hwnd in to_hide {
         Self::hide_hwnd(hwnd);
       }
-      if let Some((hwnd, rect)) = to_dock {
-        Self::apply_hwnd_dock(hwnd, rect, false);
+      if let Some((hwnd, need_owner, rect)) = to_dock {
+        Self::apply_hwnd_dock(hwnd, need_owner, rect, false);
       }
     }
   }
 
-  pub fn set_detached(&self, key: &AccountKey, detached: bool, dock_rect: Option<DockRect>) -> bool {
+  pub fn set_detached(
+    &self,
+    key: &AccountKey,
+    detached: bool,
+    owner_hwnd: isize,
+    dock_rect: Option<DockRect>,
+  ) -> bool {
     #[cfg(not(windows))]
     {
-      let _ = (key, detached, dock_rect);
+      let _ = (key, detached, owner_hwnd, dock_rect);
       false
     }
     #[cfg(windows)]
@@ -529,6 +574,7 @@ impl NativeChromeManager {
         guard.entries.retain(|_, e| Self::is_hwnd_alive(e.hwnd));
         if let Some(entry) = guard.entries.get_mut(key) {
           entry.detached = detached;
+          entry.owner_hwnd = if detached { 0 } else { owner_hwnd };
           entry.last_applied_rect = None;
           Some(entry.hwnd)
         } else {
@@ -539,9 +585,10 @@ impl NativeChromeManager {
         return false;
       };
       if detached {
+        Self::set_hwnd_owner(hwnd, 0);
         Self::focus_hwnd(hwnd);
       } else if let Some(rect) = dock_rect {
-        Self::apply_hwnd_dock(hwnd, rect, true);
+        Self::apply_hwnd_dock(hwnd, owner_hwnd, rect, true);
       }
       true
     }

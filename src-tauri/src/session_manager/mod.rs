@@ -4738,9 +4738,14 @@ impl SessionManager {
       || !main_win.is_visible().unwrap_or(true)
       || right_phys <= 1
       || wv_height_phys <= 1;
+    #[cfg(windows)]
+    let main_owner_hwnd: isize = main_win.hwnd().map(|h| h.0 as isize).unwrap_or(0);
+    #[cfg(not(windows))]
+    let main_owner_hwnd: isize = 0;
+
     locked
       .native_chrome
-      .sync_layout(active_chrome_key.as_ref(), chrome_dock_rect, chrome_blocked);
+      .sync_layout(main_owner_hwnd, active_chrome_key.as_ref(), chrome_dock_rect, chrome_blocked);
 
     let active_committed_label = locked.active_slot.as_ref().and_then(|slot| {
       let hiding_native_stage = slot.account_key.provider_id.is_external()

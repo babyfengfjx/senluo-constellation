@@ -3644,7 +3644,7 @@ async function applyFrontendUiZoom(zoomPercent: number, persist: boolean): Promi
 let desktopImmersiveMode = false;
 let desktopImmersiveDrawerOpen = false;
 let desktopImmersiveHideTimer: number | null = null;
-const DESKTOP_IMMERSIVE_EDGE_WIDTH = 8;
+const DESKTOP_IMMERSIVE_EDGE_WIDTH = 10;
 const DESKTOP_IMMERSIVE_DRAWER_WIDTH = 288;
 
 function clearDesktopImmersiveHideTimer(): void {

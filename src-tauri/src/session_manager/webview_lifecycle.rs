@@ -7213,6 +7213,14 @@ impl SessionManager {
         )
       };
       let (app_data_dir, entry_url, proxy_url, rect, should_show) = launch_info;
+      #[cfg(windows)]
+      let owner_hwnd: isize = app
+        .get_window("main")
+        .and_then(|w| w.hwnd().ok())
+        .map(|h| h.0 as isize)
+        .unwrap_or(0);
+      #[cfg(not(windows))]
+      let owner_hwnd: isize = 0;
       let res = mgr
         .native_chrome
         .ensure_and_show(
@@ -7220,6 +7228,7 @@ impl SessionManager {
           &app_data_dir,
           &entry_url,
           proxy_url.as_ref(),
+          owner_hwnd,
           rect,
           should_show,
         )
@@ -7318,7 +7327,15 @@ impl SessionManager {
         let locked = self.inner.lock().await;
         Self::compute_native_chrome_dock_rect(app, &locked)
       };
-      let updated = self.native_chrome.set_detached(&key, detached, dock_rect);
+      #[cfg(windows)]
+      let owner_hwnd: isize = app
+        .get_window("main")
+        .and_then(|w| w.hwnd().ok())
+        .map(|h| h.0 as isize)
+        .unwrap_or(0);
+      #[cfg(not(windows))]
+      let owner_hwnd: isize = 0;
+      let updated = self.native_chrome.set_detached(&key, detached, owner_hwnd, dock_rect);
       if !updated {
         self.spawn_launch_native_chrome(app.clone(), key);
       }
