@@ -6714,13 +6714,15 @@ impl SessionManager {
       return '';
     }};
     const postAction = async (aid) => {{
-      const r = await window.fetch('/', {{
+      const path = (location.pathname && location.pathname.startsWith('/')) ? location.pathname : '/';
+      const r = await window.fetch(path, {{
         method: 'POST',
         credentials: 'include',
         headers: {{
           'Accept': 'text/x-component',
           'Content-Type': 'text/plain;charset=UTF-8',
-          'Next-Action': aid
+          'Next-Action': aid,
+          'Next-Router-State-Tree': '%5B%22%22%2C%7B%22children%22%3A%5B%22__PAGE__%22%2C%7B%7D%5D%7D%2Cnull%2Cnull%2Ctrue%5D'
         }},
         body: '[{{"includeAgreement":true}}]'
       }});
@@ -6738,25 +6740,56 @@ impl SessionManager {
         txt = first.text;
         if (!hasQuotaFields(txt)) {{
           const urlSet = new Set();
-          document.querySelectorAll('script[src*="/_next/static/"]').forEach((sc) => {{ if (sc.src) urlSet.add(sc.src); }});
+          const addUrl = (u) => {{
+            if (!u || typeof u !== 'string') return;
+            try {{
+              const abs = new URL(u, location.origin).href;
+              if (abs.startsWith(location.origin) && abs.includes('/_next/static/') && abs.endsWith('.js')) urlSet.add(abs);
+            }} catch (_) {{}}
+          }};
+          document.querySelectorAll('script[src*="/_next/static/"]').forEach((sc) => addUrl(sc.src));
+          document.querySelectorAll('link[href*="/_next/static/"]').forEach((lk) => addUrl(lk.href));
           try {{
             performance.getEntriesByType('resource').forEach((r) => {{
-              if (r && r.name && r.name.includes('/_next/static/') && r.name.endsWith('.js')) urlSet.add(r.name);
+              if (r && r.name) addUrl(r.name);
             }});
           }} catch (_) {{}}
-          const urls = Array.from(urlSet).slice(0, 60);
-          for (const src of urls) {{
+          const scanned = new Set();
+          const queue = Array.from(urlSet).slice(0, 80);
+          let foundId = '';
+          while (queue.length > 0 && scanned.size < 90 && !foundId) {{
+            const src = queue.shift();
+            if (!src || scanned.has(src)) continue;
+            scanned.add(src);
             try {{
               const js = await window.fetch(src, {{ cache: 'force-cache' }}).then((r) => r.ok ? r.text() : '');
-              const foundId = extractActionId(js);
-              if (foundId && foundId !== defaultAid) {{
-                usedAid = foundId;
-                const retry = await postAction(foundId);
-                lastStatus = retry.status;
-                txt = retry.text;
+              if (!js) continue;
+              const id = extractActionId(js);
+              if (id) {{
+                foundId = id;
                 break;
               }}
+              if (js.includes('preloadHatchSettingsData') || js.includes('Settings') || js.includes('subscription')) {{
+                const chunkRe = /(?:\/_next\/)?static\/chunks\/[A-Za-z0-9._-]+\.js/g;
+                let cm;
+                let added = 0;
+                while ((cm = chunkRe.exec(js)) !== null && added < 12) {{
+                  const path = cm[0].startsWith('/_next/') ? cm[0] : '/_next/' + cm[0];
+                  const abs = location.origin + path;
+                  if (!scanned.has(abs) && !urlSet.has(abs)) {{
+                    urlSet.add(abs);
+                    queue.push(abs);
+                    added++;
+                  }}
+                }}
+              }}
             }} catch (_) {{}}
+          }}
+          if (foundId && foundId !== defaultAid) {{
+            usedAid = foundId;
+            const retry = await postAction(foundId);
+            lastStatus = retry.status;
+            txt = retry.text;
           }}
         }}
         const av = captureAvatarNow();
