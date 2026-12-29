@@ -3335,7 +3335,7 @@ impl SessionManager {
       } else {
         AuthState::LoggedOut
       };
-      locked.store.accounts[idx].account_email = None;
+      // 保留用户记录或已捕获的 account_email 与 two_factor_note，避免清理重登后丢失登录备忘信息
       locked.store.accounts[idx].quota_detail = None;
       locked.store.accounts[idx].quota_text = None;
       locked.store.accounts[idx].quota_percent = None;

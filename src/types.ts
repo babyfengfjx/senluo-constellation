@@ -504,6 +504,7 @@ export interface AccountRecord {
   uuid: string;
   alias: string;
   accountEmail?: string | null;
+  twoFactorNote?: string | null;
   groupName?: string | null;
   createdAtMs: number;
   autoAlias: boolean;

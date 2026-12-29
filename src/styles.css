@@ -21426,3 +21426,48 @@ html[data-theme="dark"] .pool-warn-hint {
   from { transform: translateY(-4px); opacity: 0; }
   to { transform: translateY(0); opacity: 1; }
 }
+
+.wx-contact-email {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--text-muted, rgba(148, 163, 184, 0.85));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-top: 1px;
+}
+
+.wx-drawer-copy-val {
+  all: unset;
+  box-sizing: border-box;
+  cursor: pointer;
+  color: var(--text-primary);
+  font-weight: 600;
+  font-size: 12px;
+  max-width: 175px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: right;
+  border-radius: 4px;
+  padding: 1px 4px;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.wx-drawer-copy-val:hover {
+  background: rgba(148, 163, 184, 0.16);
+}
+
+.wx-drawer-edit-link {
+  all: unset;
+  cursor: pointer;
+  color: var(--accent, #60a5fa);
+  font-size: 12px;
+  font-weight: 500;
+  opacity: 0.88;
+}
+
+.wx-drawer-edit-link:hover {
+  opacity: 1;
+  text-decoration: underline;
+}

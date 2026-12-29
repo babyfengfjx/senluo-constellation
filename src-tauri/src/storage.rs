@@ -1032,6 +1032,35 @@ pub fn normalize_account_email(raw: &str) -> Option<String> {
   Some(trimmed.to_string())
 }
 
+pub fn normalize_account_login_id(raw: &str) -> Option<String> {
+  let trimmed = raw.trim();
+  if trimmed.is_empty() {
+    return None;
+  }
+  let collapsed = trimmed.split_whitespace().collect::<Vec<_>>().join(" ");
+  let capped: String = collapsed.chars().take(120).collect();
+  let clean = capped.trim();
+  if clean.is_empty() {
+    None
+  } else {
+    Some(clean.to_string())
+  }
+}
+
+pub fn normalize_two_factor_note(raw: &str) -> Option<String> {
+  let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+  if collapsed.is_empty() {
+    return None;
+  }
+  let capped: String = collapsed.chars().take(160).collect();
+  let clean = capped.trim();
+  if clean.is_empty() {
+    None
+  } else {
+    Some(clean.to_string())
+  }
+}
+
 pub fn normalize_account_group_name(raw: &str) -> Option<String> {
   let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
   if collapsed.is_empty() {
@@ -1054,6 +1083,8 @@ pub struct AccountRecord {
   pub alias: String,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub account_email: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub two_factor_note: Option<String>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub group_name: Option<String>,
   pub created_at_ms: u64,
@@ -2413,11 +2444,18 @@ fn migrate_from_value(root: impl std::borrow::Borrow<Value>) -> Result<(Accounts
         .filter(|&v| v > 0 && v <= u16::MAX as u64)
         .map(|v| v as u16);
 
+      let two_factor_note = item_obj
+        .get("twoFactorNote")
+        .or_else(|| item_obj.get("two_factor_note"))
+        .and_then(|v| v.as_str())
+        .and_then(normalize_two_factor_note);
+
       accounts.push(AccountRecord {
         provider_id,
         uuid,
         alias,
         account_email,
+        two_factor_note,
         group_name,
         created_at_ms,
         auto_alias,

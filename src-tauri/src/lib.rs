@@ -107,6 +107,8 @@ async fn add_account(
   proxy_relay_url: Option<String>,
   proxy_skip_system_proxy: Option<bool>,
   group_name: Option<String>,
+  account_email: Option<String>,
+  two_factor_note: Option<String>,
 ) -> Result<ManagerSnapshot, String> {
   mgr
     .add_account(
@@ -122,6 +124,8 @@ async fn add_account(
       proxy_relay_url.as_deref(),
       proxy_skip_system_proxy,
       group_name.as_deref(),
+      account_email.as_deref(),
+      two_factor_note.as_deref(),
     )
     .await
 }
@@ -142,6 +146,8 @@ async fn rename_account(
   proxy_relay_url: Option<String>,
   proxy_skip_system_proxy: Option<bool>,
   group_name: Option<String>,
+  account_email: Option<String>,
+  two_factor_note: Option<String>,
 ) -> Result<ManagerSnapshot, String> {
   mgr
     .update_account_settings(
@@ -157,6 +163,8 @@ async fn rename_account(
       proxy_relay_url.as_deref(),
       proxy_skip_system_proxy,
       group_name.as_deref(),
+      account_email.as_deref(),
+      two_factor_note.as_deref(),
     )
     .await
 }

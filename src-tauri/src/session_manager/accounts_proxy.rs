@@ -84,6 +84,8 @@ impl SessionManager {
     raw_proxy_relay_url: Option<&str>,
     proxy_skip_system_proxy: Option<bool>,
     raw_group_name: Option<&str>,
+    raw_account_email: Option<&str>,
+    raw_two_factor_note: Option<&str>,
   ) -> Result<ManagerSnapshot, String> {
     let (snap_opt, _, _, _) = self
       .add_account_core(
@@ -99,6 +101,8 @@ impl SessionManager {
         raw_proxy_relay_url,
         proxy_skip_system_proxy,
         raw_group_name,
+        raw_account_email,
+        raw_two_factor_note,
         true,
       )
       .await?;
@@ -131,6 +135,8 @@ impl SessionManager {
         raw_proxy_pool_id,
         raw_proxy_pool_node_id,
         proxy_via_relay,
+        None,
+        None,
         None,
         None,
         None,
@@ -169,6 +175,8 @@ impl SessionManager {
         raw_proxy_relay_url,
         proxy_skip_system_proxy,
         None,
+        None,
+        None,
         switch_and_sync,
       )
       .await
@@ -189,6 +197,8 @@ impl SessionManager {
     raw_proxy_relay_url: Option<&str>,
     proxy_skip_system_proxy: Option<bool>,
     raw_group_name: Option<&str>,
+    raw_account_email: Option<&str>,
+    raw_two_factor_note: Option<&str>,
     switch_and_sync: bool,
   ) -> Result<(Option<ManagerSnapshot>, AccountKey, String, bool), String> {
     let provider_id = ProviderId::parse(raw_provider).ok_or_else(|| "无效的服务标识".to_string())?;
@@ -311,11 +321,14 @@ impl SessionManager {
       } else {
         None
       };
+      let account_email = raw_account_email.and_then(crate::storage::normalize_account_login_id);
+      let two_factor_note = raw_two_factor_note.and_then(crate::storage::normalize_two_factor_note);
       let new_record = AccountRecord {
         provider_id: provider_id.clone(),
         uuid: uuid.clone(),
         alias,
-        account_email: None,
+        account_email,
+        two_factor_note,
         group_name,
         created_at_ms: now_ms(),
         auto_alias,
@@ -1107,6 +1120,8 @@ impl SessionManager {
     raw_proxy_relay_url: Option<&str>,
     proxy_skip_system_proxy: Option<bool>,
     raw_group_name: Option<&str>,
+    raw_account_email: Option<&str>,
+    raw_two_factor_note: Option<&str>,
   ) -> Result<ManagerSnapshot, String> {
     let provider_id = ProviderId::parse(raw_provider).ok_or_else(|| "无效的服务标识".to_string())?;
     let uuid = normalize_uuid(raw_uuid).ok_or_else(|| "无效的账号 UUID".to_string())?;
@@ -1115,6 +1130,8 @@ impl SessionManager {
       && raw_timezone.is_none()
       && raw_proxy_pool_id.is_none()
       && raw_group_name.is_none()
+      && raw_account_email.is_none()
+      && raw_two_factor_note.is_none()
       && (raw_proxy_url.is_none() || !platform::SUPPORTS_ACCOUNT_PROXY)
     {
       return Err("账号别名不能为空".to_string());
@@ -1210,6 +1227,12 @@ impl SessionManager {
     }
     if let Some(raw_group) = raw_group_name {
       updated.group_name = crate::storage::normalize_account_group_name(raw_group);
+    }
+    if let Some(raw_email) = raw_account_email {
+      updated.account_email = crate::storage::normalize_account_login_id(raw_email);
+    }
+    if let Some(raw_2fa) = raw_two_factor_note {
+      updated.two_factor_note = crate::storage::normalize_two_factor_note(raw_2fa);
     }
     let proxy_changed = updated.proxy_url != locked.store.accounts[index].proxy_url
       || updated.proxy_via_relay != locked.store.accounts[index].proxy_via_relay

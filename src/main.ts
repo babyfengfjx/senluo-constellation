@@ -315,6 +315,8 @@ type AccountDraft = {
   proxyPoolIdDraft: string;
   proxyPoolNodeIdDraft: string;
   timezoneDraft: string;
+  emailDraft?: string;
+  twoFactorNoteDraft?: string;
   groupDraft?: string;
   cookieDraft?: string;
   cookieImporting?: boolean;
@@ -8569,6 +8571,8 @@ function renderDesktopChatsTab(state: ManagerSnapshot, query: string): string {
     if (
       q &&
       !acc.alias.toLowerCase().includes(q) &&
+      !(acc.accountEmail ?? "").toLowerCase().includes(q) &&
+      !(acc.twoFactorNote ?? "").toLowerCase().includes(q) &&
       !(acc.groupName ?? "").toLowerCase().includes(q) &&
       !prov.name.toLowerCase().includes(q) &&
       !prov.shortName.toLowerCase().includes(q) &&
@@ -8649,6 +8653,16 @@ function renderDesktopChatsTab(state: ManagerSnapshot, query: string): string {
                 <button class="wx-chat-del-btn ${presence.state === "offline" ? "always-show" : ""}" data-provider-id="${escapeHtml(acc.providerId)}" data-remove-uuid="${escapeHtml(acc.uuid)}" title="${tHtml("移除该账号")}" type="button">${ICON_TRASH}</button>
               </span>
             </div>
+            ${(() => {
+              const em = resolveAccountEmail(acc);
+              const tfa = (acc.twoFactorNote ?? "").trim();
+              const parts: string[] = [];
+              if (em && em.toLowerCase() !== acc.alias.trim().toLowerCase()) parts.push(em);
+              if (tfa) parts.push(`2FA: ${tfa}`);
+              return parts.length > 0
+                ? `<div class="wx-contact-email" title="${escapeHtml(parts.join(" · "))}">${escapeHtml(parts.join(" · "))}</div>`
+                : "";
+            })()}
             ${renderSidebarQuotaStrip(acc, sidebarQuota)}
           </div>
         </div>
@@ -8808,6 +8822,8 @@ function renderDesktopContactsTab(
         ? pAccounts.filter(
             (a) =>
               a.alias.toLowerCase().includes(q) ||
+              (a.accountEmail ?? "").toLowerCase().includes(q) ||
+              (a.twoFactorNote ?? "").toLowerCase().includes(q) ||
               (a.groupName ?? "").toLowerCase().includes(q) ||
               p.name.toLowerCase().includes(q) ||
               p.shortName.toLowerCase().includes(q) ||
@@ -8866,6 +8882,16 @@ function renderDesktopContactsTab(
               <div class="wx-contact-name-row">
                 <span class="wx-contact-name">${escapeHtml(localizeAccountAlias(acc.alias))}</span>
               </div>
+              ${(() => {
+                const em = resolveAccountEmail(acc);
+                const tfa = (acc.twoFactorNote ?? "").trim();
+                const parts: string[] = [];
+                if (em && em.toLowerCase() !== acc.alias.trim().toLowerCase()) parts.push(em);
+                if (tfa) parts.push(`2FA: ${tfa}`);
+                return parts.length > 0
+                  ? `<div class="wx-contact-email" title="${escapeHtml(parts.join(" · "))}">${escapeHtml(parts.join(" · "))}</div>`
+                  : "";
+              })()}
               <div class="wx-contact-sub ${presence.state === "limited" ? "limited" : isAlertSub ? "warn" : ""}">${escapeHtml(subParts.join(" · ") || t("点击打开会话"))}</div>
               ${renderSidebarQuotaStrip(acc, sidebarQuota)}
             </div>
@@ -9552,7 +9578,22 @@ function renderDesktopDetailDrawer(
             <span class="wx-drawer-name" title="${escapeHtml(localizeAccountAlias(acc.alias))}">${escapeHtml(localizeAccountAlias(acc.alias))}</span>
             <span class="wx-brand-tag">${escapeHtml(prov ? localizeProviderShortName(prov) : acc.providerId)}</span>
           </div>
-          ${accountEmail ? `<div class="wx-drawer-kv"><span>${tHtml("账号邮箱")}</span><strong title="${escapeHtml(accountEmail)}">${escapeHtml(accountEmail)}</strong></div>` : ""}
+          <div class="wx-drawer-kv">
+            <span>${tHtml("登录邮箱")}</span>
+            ${
+              accountEmail
+                ? `<button class="wx-drawer-copy-val" data-copy-account-field="${escapeHtml(accountEmail)}" title="${tHtml("点击复制：{0}", escapeHtml(accountEmail))}" type="button">${escapeHtml(accountEmail)}</button>`
+                : `<button class="wx-drawer-edit-link" data-provider-id="${escapeHtml(acc.providerId)}" data-rename-uuid="${escapeHtml(acc.uuid)}" type="button">${tHtml("未记录 · 去补录")}</button>`
+            }
+          </div>
+          <div class="wx-drawer-kv">
+            <span>${tHtml("二次验证")}</span>
+            ${
+              (acc.twoFactorNote ?? "").trim()
+                ? `<button class="wx-drawer-copy-val" data-copy-account-field="${escapeHtml((acc.twoFactorNote ?? "").trim())}" title="${tHtml("点击复制：{0}", escapeHtml((acc.twoFactorNote ?? "").trim()))}" type="button">${escapeHtml((acc.twoFactorNote ?? "").trim())}</button>`
+                : `<button class="wx-drawer-edit-link" data-provider-id="${escapeHtml(acc.providerId)}" data-rename-uuid="${escapeHtml(acc.uuid)}" type="button">${tHtml("未填写 · 去补录")}</button>`
+            }
+          </div>
           <div class="wx-drawer-kv"><span>${tHtml("运行模式")}</span><strong>${acc.providerId === "cue" || acc.providerId === "dot" || acc.providerId === "gemini" ? t("⚡ 纯原生协议") : lightweight ? t("⚡ 轻量原生协议") : t("网页隔离模式")}</strong></div>
           <div class="wx-drawer-kv"><span>${tHtml("账号状态")}</span><strong class="${presence.state === "offline" || presence.state === "limited" ? "text-warn" : ""}" title="${escapeHtml(`${presence.label}${presence.resetText ? ` (${presence.resetText})` : ""}`)}">${escapeHtml(presence.label)}${presence.resetText ? ` (${escapeHtml(presence.resetText)})` : ""}</strong></div>
           ${(() => {
@@ -14563,7 +14604,13 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
               <button class="settings-tab-btn${isBatch ? " active" : ""}" type="button" data-add-mode="batch" ${saving ? "disabled" : ""}>${tHtml("批量导入 Cookie")}</button>
             </div>
           ` : ""}
-          ${!isBatch ? `<input id="modal-alias-input" class="modal-input" maxlength="60" placeholder="${aliasPlaceholder}" aria-label="${tHtml("备注名称")}" value="${escapeHtml(modal.draft)}" ${saving ? "disabled" : ""} />` : ""}
+          ${!isBatch ? `
+            <input id="modal-alias-input" class="modal-input" maxlength="60" placeholder="${aliasPlaceholder}" aria-label="${tHtml("备注名称")}" value="${escapeHtml(modal.draft)}" ${saving ? "disabled" : ""} />
+            <label class="modal-desc" for="modal-email-input">${tHtml("登录邮箱 / 手机号（可选，方便备忘与搜索）")}</label>
+            <input id="modal-email-input" class="modal-input" maxlength="120" placeholder="${tHtml("例如：name@gmail.com 或 尾号 8821")}" value="${escapeHtml(modal.emailDraft ?? "")}" autocomplete="off" spellcheck="false" ${saving ? "disabled" : ""} />
+            <label class="modal-desc" for="modal-2fa-note-input">${tHtml("二次验证备注（可选，记录所属验证器/条目名，请勿填密码）")}</label>
+            <input id="modal-2fa-note-input" class="modal-input" maxlength="160" placeholder="${tHtml("例如：Google 验证器 · Muse-三哥 / 微软验证器 #2")}" value="${escapeHtml(modal.twoFactorNoteDraft ?? "")}" autocomplete="off" spellcheck="false" ${saving ? "disabled" : ""} />
+          ` : ""}
           <label class="modal-desc" for="modal-group-input">${isBatch ? tHtml("批量默认分组（可选）") : tHtml("账号分组（可选，留空为未分组）")}</label>
           <input id="modal-group-input" class="modal-input" maxlength="32" list="modal-group-datalist" placeholder="${tHtml("例如：主力号、工作、客户 A")}" value="${escapeHtml(modal.groupDraft ?? "")}" autocomplete="off" ${saving ? "disabled" : ""} />
           <datalist id="modal-group-datalist">${collectAllAccountGroupNames(state).map((g) => `<option value="${escapeHtml(g)}"></option>`).join("")}</datalist>
@@ -17816,6 +17863,16 @@ function renderAccountRowHtml(
             ${proxyBadgeHtml}
             ${!isMobile ? `${shortcutHint}${ipRiskBadgeHtml}${alertBadgeHtml}` : ""}
           </div>
+          ${(() => {
+            const em = resolveAccountEmail(acc);
+            const tfa = (acc.twoFactorNote ?? "").trim();
+            const parts: string[] = [];
+            if (em && em.toLowerCase() !== acc.alias.trim().toLowerCase()) parts.push(em);
+            if (tfa) parts.push(`2FA: ${tfa}`);
+            return parts.length > 0
+              ? `<div class="wx-contact-email" title="${escapeHtml(parts.join(" · "))}">${escapeHtml(parts.join(" · "))}</div>`
+              : "";
+          })()}
           ${mobileBadgesInner ? `<div class="account-mobile-badges">${mobileBadgesInner}</div>` : ""}
           ${showManualAliasHint ? `<div class="alias-manual-hint"><span>${tHtml("未获取到邮箱")}</span><button class="inline-rename-link" data-provider-id="${escapeHtml(acc.providerId)}" data-rename-uuid="${escapeHtml(acc.uuid)}" type="button">${tHtml("手动改名")}</button></div>` : ""}
           ${compactSubHtml}
@@ -22215,6 +22272,8 @@ function render(): void {
   const focusedInput = document.activeElement;
   const preservedInputIds = new Set([
     "modal-alias-input",
+    "modal-email-input",
+    "modal-2fa-note-input",
     "modal-group-input",
     "acc-group-mgr-search",
     "acc-group-mgr-target",
@@ -23427,6 +23486,8 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       proxyPoolIdDraft: "",
       proxyPoolNodeIdDraft: "",
       timezoneDraft: "",
+      emailDraft: "",
+      twoFactorNoteDraft: "",
       groupDraft: defaultAccountGroupDraft(),
       cookieDraft: "",
     });
@@ -30380,7 +30441,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   });
 
   const openAddModal = async () => {
-    await setModal({ kind: "add", providerId: provider.id, draft: "", proxyDraft: "", proxyRelayModeDraft: "system", proxyRelayUrlDraft: "", proxyPoolIdDraft: "", proxyPoolNodeIdDraft: "", timezoneDraft: "", groupDraft: defaultAccountGroupDraft(), cookieDraft: "" });
+    await setModal({ kind: "add", providerId: provider.id, draft: "", emailDraft: "", twoFactorNoteDraft: "", proxyDraft: "", proxyRelayModeDraft: "system", proxyRelayUrlDraft: "", proxyPoolIdDraft: "", proxyPoolNodeIdDraft: "", timezoneDraft: "", groupDraft: defaultAccountGroupDraft(), cookieDraft: "" });
   };
   document.querySelector("#add-account-btn")?.addEventListener("click", openAddModal);
   document.querySelector("#stage-add-btn")?.addEventListener("click", openAddModal);
@@ -31339,6 +31400,15 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     });
   });
 
+  document.querySelectorAll<HTMLButtonElement>("[data-copy-account-field]").forEach((btn) => {
+    btn.addEventListener("click", async (event) => {
+      event.stopPropagation();
+      const text = btn.dataset.copyAccountField ?? "";
+      if (!text) return;
+      await copyTextWithFlash(text, btn, t("已复制"));
+    });
+  });
+
   document.querySelectorAll<HTMLButtonElement>("[data-copy-cookie-uuid]").forEach((button) => {
     let feedbackTimer: number | undefined;
     button.addEventListener("click", async (event) => {
@@ -31478,6 +31548,8 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
           proxyPoolIdDraft: acc.proxyPoolId ?? "",
           proxyPoolNodeIdDraft: acc.proxyPoolNodeId ?? "",
           timezoneDraft: acc.timezone ?? "",
+          emailDraft: acc.accountEmail ?? "",
+          twoFactorNoteDraft: acc.twoFactorNote ?? "",
           groupDraft: acc.groupName ?? "",
           cookieDraft: "",
           lightweightChat: Boolean(acc.lightweightChat),
@@ -34922,7 +34994,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
 
   document
     .querySelectorAll<HTMLInputElement>(
-      "#modal-alias-input, #modal-group-input, #modal-proxy-input, #modal-timezone-input, #modal-shortcut-input, #modal-group-name-input"
+      "#modal-alias-input, #modal-email-input, #modal-2fa-note-input, #modal-group-input, #modal-proxy-input, #modal-timezone-input, #modal-shortcut-input, #modal-group-name-input"
     )
     .forEach((input) => {
       input.addEventListener("input", () => {
@@ -34933,6 +35005,10 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
             document.querySelector("#proxy-test-result")?.remove();
           } else if (input.id === "modal-timezone-input") {
             modal.timezoneDraft = input.value;
+          } else if (input.id === "modal-email-input") {
+            modal.emailDraft = input.value;
+          } else if (input.id === "modal-2fa-note-input") {
+            modal.twoFactorNoteDraft = input.value;
           } else if (input.id === "modal-group-input") {
             modal.groupDraft = input.value;
           } else {
@@ -35118,6 +35194,8 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
             proxyRelayUrl: proxyRelayUrl || undefined,
             proxySkipSystemProxy,
             groupName: normalizeAccountGroupName(currentModal.groupDraft) || undefined,
+            accountEmail: (currentModal.emailDraft ?? "").trim() || undefined,
+            twoFactorNote: (currentModal.twoFactorNoteDraft ?? "").trim() || undefined,
           })
           : await callCommand("rename_account", {
             providerId: currentModal.account.providerId,
@@ -35131,6 +35209,8 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
             proxyRelayUrl,
             proxySkipSystemProxy,
             groupName: normalizeAccountGroupName(currentModal.groupDraft),
+            accountEmail: (currentModal.emailDraft ?? "").trim(),
+            twoFactorNote: (currentModal.twoFactorNoteDraft ?? "").trim(),
           });
         if (
           saved &&

@@ -7,6 +7,7 @@
       uuid: uuid.to_string(),
       alias: alias.to_string(),
       account_email: None,
+      two_factor_note: None,
       group_name: None,
       created_at_ms: 1,
       auto_alias: false,

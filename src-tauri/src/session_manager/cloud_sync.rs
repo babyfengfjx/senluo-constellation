@@ -1283,6 +1283,17 @@ impl SessionManager {
           {
             existing.account_email = incoming.account_email.clone();
           }
+          let incoming_2fa = incoming
+            .two_factor_note
+            .as_deref()
+            .and_then(crate::storage::normalize_two_factor_note);
+          if incoming_2fa.is_some()
+            && (existing.two_factor_note.is_none()
+              || accept_cookie
+              || incoming.auth_updated_at_ms >= existing.auth_updated_at_ms)
+          {
+            existing.two_factor_note = incoming_2fa;
+          }
           let incoming_group = incoming
             .group_name
             .as_deref()
