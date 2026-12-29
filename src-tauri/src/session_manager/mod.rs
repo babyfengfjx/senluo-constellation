@@ -1174,6 +1174,7 @@ pub struct SessionManager {
   alerted_account_states: std::sync::Mutex<HashSet<(AccountKey, String)>>,
   store_mutation_version: AtomicU64,
   last_pushed_mutation_version: AtomicU64,
+  store_dirty_notify: Arc<tokio::sync::Notify>,
   auth_sync_push_seq: AtomicU64,
   last_resume_pull_ms: AtomicU64,
   last_events_resume_pull_ms: AtomicU64,
@@ -1413,6 +1414,7 @@ impl SessionManager {
       alerted_account_states: std::sync::Mutex::new(HashSet::new()),
       store_mutation_version: AtomicU64::new(0),
       last_pushed_mutation_version: AtomicU64::new(0),
+      store_dirty_notify: Arc::new(tokio::sync::Notify::new()),
       auth_sync_push_seq: AtomicU64::new(0),
       last_resume_pull_ms: AtomicU64::new(0),
       last_events_resume_pull_ms: AtomicU64::new(0),
@@ -2453,6 +2455,7 @@ impl SessionManager {
 
   pub(crate) fn mark_store_dirty(&self) {
     self.store_mutation_version.fetch_add(1, Ordering::SeqCst);
+    self.store_dirty_notify.notify_one();
   }
 
   pub(super) fn reset_cloud_auto_push_backoff(&self) {
@@ -3609,6 +3612,35 @@ impl SessionManager {
           .await;
       }
     });
+
+    // 全局变动即时同步：任意账号/代理/笔记/群聊/设置修改触发 mark_store_dirty 后，2 秒防抖合并立即推送云端
+    {
+      let mgr_dirty = Arc::clone(self);
+      let app_dirty = app.clone();
+      tauri::async_runtime::spawn(async move {
+        loop {
+          mgr_dirty.store_dirty_notify.notified().await;
+          loop {
+            let v = mgr_dirty.store_mutation_version.load(Ordering::SeqCst);
+            tokio::time::sleep(tokio::time::Duration::from_secs(2)).await;
+            if mgr_dirty.store_mutation_version.load(Ordering::SeqCst) == v {
+              break;
+            }
+          }
+          let enabled = {
+            let locked = mgr_dirty.inner.lock().await;
+            locked.conflicts.is_empty()
+              && locked.store.settings.webdav.auto_sync_enabled
+              && locked.store.settings.webdav.auto_push_on_auth
+          };
+          if enabled {
+            let _ = mgr_dirty
+              .run_cloud_auto_push(&app_dirty, CloudAutoPushTrigger::Immediate)
+              .await;
+          }
+        }
+      });
+    }
 
     // 禁用 9 分钟常驻 Google RotateCookies 后台轮询，降低 Google 异常会话风控风险
     let _ = (self, app);

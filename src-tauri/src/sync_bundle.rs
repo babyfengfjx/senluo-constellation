@@ -133,6 +133,48 @@ pub struct SyncedOriginStorage {
   pub entries: BTreeMap<String, String>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountProxySyncState {
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub proxy_url: Option<String>,
+  #[serde(default)]
+  pub proxy_via_relay: bool,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub proxy_relay_url: Option<String>,
+  #[serde(default)]
+  pub proxy_skip_system_proxy: bool,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub proxy_pool_id: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub proxy_pool_node_id: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub proxy_session_nonce: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub proxy_updated_at_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlatformSyncProfile {
+  #[serde(default)]
+  pub updated_at_ms: u64,
+  #[serde(default)]
+  pub includes_proxy: bool,
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub proxy_pools: Vec<ProxyPool>,
+  #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+  pub deleted_proxy_pools: BTreeMap<String, u64>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub relay_proxy: Option<RelayProxyConfig>,
+  #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+  pub account_proxies: BTreeMap<String, AccountProxySyncState>,
+  #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+  pub account_cookies: BTreeMap<String, Vec<ImportedCookieSpec>>,
+  #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+  pub account_local_storage: BTreeMap<String, SyncedOriginStorage>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncBundlePayload {
@@ -166,6 +208,8 @@ pub struct SyncBundlePayload {
   pub provider_order: Vec<String>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub app_config: Option<SyncAppConfigBundle>,
+  #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+  pub platform_profiles: BTreeMap<String, PlatformSyncProfile>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

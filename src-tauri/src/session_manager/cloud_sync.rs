@@ -177,6 +177,45 @@ impl SessionManager {
     urls
   }
 
+  fn platform_class_name(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+      "android" | "ios" => "mobile",
+      "windows" | "macos" | "linux" => "desktop",
+      _ => "unknown",
+    }
+  }
+
+  fn preserved_platform_profiles_path(app_data_dir: &Path) -> PathBuf {
+    app_data_dir.join("preserved_platform_profiles.json")
+  }
+
+  fn load_preserved_platform_profiles(
+    app_data_dir: &Path,
+  ) -> std::collections::BTreeMap<String, crate::sync_bundle::PlatformSyncProfile> {
+    let path = Self::preserved_platform_profiles_path(app_data_dir);
+    let Ok(bytes) = std::fs::read(&path) else {
+      return std::collections::BTreeMap::new();
+    };
+    serde_json::from_slice(&bytes).unwrap_or_default()
+  }
+
+  fn save_preserved_platform_profiles(
+    app_data_dir: &Path,
+    profiles: &std::collections::BTreeMap<String, crate::sync_bundle::PlatformSyncProfile>,
+  ) {
+    let path = Self::preserved_platform_profiles_path(app_data_dir);
+    let Ok(bytes) = serde_json::to_vec(profiles) else {
+      return;
+    };
+    let tmp = app_data_dir.join(format!("preserved_platform_profiles.{}.tmp", Uuid::new_v4()));
+    if std::fs::write(&tmp, &bytes).is_ok() {
+      let _ = std::fs::rename(&tmp, &path).or_else(|_| {
+        let _ = std::fs::remove_file(&path);
+        std::fs::rename(&tmp, &path)
+      });
+    }
+  }
+
   pub(super) async fn build_sync_bundle_payload(
     &self,
     app: &AppHandle,
@@ -569,13 +608,108 @@ impl SessionManager {
       }
     }
 
+    let my_class = Self::platform_class_name(platform::current_platform_name());
+    let app_data_dir_for_profiles = {
+      let locked = self.inner.lock().await;
+      locked.app_data_dir.clone()
+    };
+
+    // 三舱分离封装：
+    // - 公共区（top-level）：仅保留账号基础元数据/备注/分组/笔记/群聊/头像及跨端 Cue OAuth 令牌，绝不放浏览器 Cookie 或代理配置；
+    // - desktop / mobile 专属舱：按端物理隔离代理池、删除墓碑、账号代理绑定、前置代理与浏览器 Cookie/localStorage，
+    //   同时原样携带另一端已缓存的专属舱，防止手机推送冲掉电脑备份（反之亦然）。
+    let mut my_account_proxies: std::collections::BTreeMap<
+      String,
+      crate::sync_bundle::AccountProxySyncState,
+    > = std::collections::BTreeMap::new();
+    let mut shared_accounts = accounts;
+    for acc in &mut shared_accounts {
+      let key_str = format!("{}:{}", acc.provider_id.as_str(), acc.uuid);
+      if effective_include_proxy {
+        my_account_proxies.insert(
+          key_str,
+          crate::sync_bundle::AccountProxySyncState {
+            proxy_url: acc.proxy_url.clone(),
+            proxy_via_relay: acc.proxy_via_relay,
+            proxy_relay_url: acc.proxy_relay_url.clone(),
+            proxy_skip_system_proxy: acc.proxy_skip_system_proxy,
+            proxy_pool_id: acc.proxy_pool_id.clone(),
+            proxy_pool_node_id: acc.proxy_pool_node_id.clone(),
+            proxy_session_nonce: acc.proxy_session_nonce.clone(),
+            proxy_updated_at_ms: acc.proxy_updated_at_ms,
+          },
+        );
+      }
+      acc.proxy_url = None;
+      acc.proxy_via_relay = false;
+      acc.proxy_relay_url = None;
+      acc.proxy_skip_system_proxy = false;
+      acc.proxy_pool_id = None;
+      acc.proxy_pool_node_id = None;
+      acc.proxy_session_nonce = None;
+      acc.proxy_updated_at_ms = None;
+    }
+
+    let mut shared_app_config = app_config;
+    let my_relay_proxy = if effective_include_proxy {
+      if let Some(ref mut cfg_bundle) = shared_app_config {
+        cfg_bundle.relay_proxy.take()
+      } else {
+        let locked = self.inner.lock().await;
+        Some(locked.store.settings.relay_proxy.clone())
+      }
+    } else {
+      if let Some(ref mut cfg_bundle) = shared_app_config {
+        cfg_bundle.relay_proxy = None;
+      }
+      None
+    };
+
+    let mut shared_account_cookies: std::collections::BTreeMap<
+      String,
+      Vec<platform::ImportedCookieSpec>,
+    > = std::collections::BTreeMap::new();
+    for (k, v) in &account_cookies {
+      if k.starts_with("cue:") {
+        shared_account_cookies.insert(k.clone(), v.clone());
+      }
+    }
+
+    let my_profile = crate::sync_bundle::PlatformSyncProfile {
+      updated_at_ms: now_ms(),
+      includes_proxy: effective_include_proxy,
+      proxy_pools: if effective_include_proxy {
+        proxy_pools
+      } else {
+        Vec::new()
+      },
+      deleted_proxy_pools: if effective_include_proxy {
+        deleted_proxy_pools
+      } else {
+        std::collections::BTreeMap::new()
+      },
+      relay_proxy: my_relay_proxy,
+      account_proxies: my_account_proxies,
+      account_cookies,
+      account_local_storage,
+    };
+
+    let mut platform_profiles = if account_keys.is_none() {
+      let mut preserved = Self::load_preserved_platform_profiles(&app_data_dir_for_profiles);
+      preserved.retain(|k, _| k != my_class);
+      preserved
+    } else {
+      std::collections::BTreeMap::new()
+    };
+    platform_profiles.insert(my_class.to_string(), my_profile);
+
     let payload = crate::sync_bundle::SyncBundlePayload {
       schema_version: 1,
       exported_at_ms: now_ms(),
       source_platform: platform::current_platform_name().to_string(),
-      accounts,
-      account_cookies,
-      account_local_storage,
+      accounts: shared_accounts,
+      account_cookies: shared_account_cookies,
+      account_local_storage: std::collections::BTreeMap::new(),
       dot_oauth_credentials,
       group_chats,
       external_agents,
@@ -583,10 +717,11 @@ impl SessionManager {
       custom_providers,
       prompt_templates,
       notes,
-      proxy_pools,
-      deleted_proxy_pools,
+      proxy_pools: Vec::new(),
+      deleted_proxy_pools: std::collections::BTreeMap::new(),
       provider_order,
-      app_config,
+      app_config: shared_app_config,
+      platform_profiles,
     };
     Ok((payload, cookie_account_count))
   }
@@ -644,24 +779,85 @@ impl SessionManager {
   pub(super) async fn apply_sync_bundle(
     self: &Arc<Self>,
     app: &AppHandle,
-    payload: crate::sync_bundle::SyncBundlePayload,
+    mut payload: crate::sync_bundle::SyncBundlePayload,
     include_proxy: bool,
     include_full_config: bool,
   ) -> Result<ImportSyncBundleResponse, String> {
-    let platform_class = |raw: &str| -> &'static str {
-      match raw.trim().to_ascii_lowercase().as_str() {
-        "android" | "ios" => "mobile",
-        "windows" | "macos" | "linux" => "desktop",
-        _ => "unknown",
-      }
-    };
-    // 电脑端与手机端按端严格隔离：
-    // 1) 代理池、账号代理绑定、前置代理仅在同端（电脑↔电脑 / 手机↔手机）同步，绝不跨端覆盖；
-    // 2) 账号列表、备注、分组、笔记、群聊、头像保持跨端互通；
-    // 3) 浏览器 Cookie 与 localStorage 同理仅同端同步（Muse 永不跨设备同步）。
+    let my_class = Self::platform_class_name(platform::current_platform_name());
     let is_cross_platform_bundle =
-      platform_class(&payload.source_platform) != platform_class(platform::current_platform_name());
-    let include_proxy = (include_proxy || include_full_config) && !is_cross_platform_bundle;
+      Self::platform_class_name(&payload.source_platform) != my_class;
+
+    // 1) 原样保留另一端的专属舱（desktop ↔ mobile 互不解析、互不覆盖）
+    let incoming_profiles = std::mem::take(&mut payload.platform_profiles);
+    let my_incoming_profile = incoming_profiles.get(my_class).cloned();
+    {
+      let app_data_dir = {
+        let locked = self.inner.lock().await;
+        locked.app_data_dir.clone()
+      };
+      let mut preserved = Self::load_preserved_platform_profiles(&app_data_dir);
+      let mut changed = false;
+      for (plat_key, plat_prof) in incoming_profiles {
+        if plat_key == my_class || plat_key.trim().is_empty() {
+          continue;
+        }
+        let should_update = preserved
+          .get(&plat_key)
+          .is_none_or(|old| plat_prof.updated_at_ms >= old.updated_at_ms);
+        if should_update {
+          preserved.insert(plat_key, plat_prof);
+          changed = true;
+        }
+      }
+      if changed {
+        Self::save_preserved_platform_profiles(&app_data_dir, &preserved);
+      }
+    }
+
+    // 2) 若云端包含本端专属舱，优先从中解压本端代理与登录态（即使最后一次推送来自另一端也能完整恢复本端备份）；
+    //    否则仅对旧版同端快照做向下兼容回退，跨端旧快照严格跳过代理与浏览器 Cookie。
+    let mut my_profile_relay: Option<crate::storage::RelayProxyConfig> = None;
+    let mut my_profile_cookies: Option<
+      std::collections::BTreeMap<String, Vec<platform::ImportedCookieSpec>>,
+    > = None;
+    let mut my_profile_local_storage: Option<
+      std::collections::BTreeMap<String, crate::sync_bundle::SyncedOriginStorage>,
+    > = None;
+    let include_proxy = if let Some(prof) = my_incoming_profile {
+      let allow_proxy = (include_proxy || include_full_config) && prof.includes_proxy;
+      if allow_proxy {
+        payload.proxy_pools = prof.proxy_pools;
+        payload.deleted_proxy_pools = prof.deleted_proxy_pools;
+        my_profile_relay = prof.relay_proxy;
+        for acc in &mut payload.accounts {
+          let key_str = format!("{}:{}", acc.provider_id.as_str(), acc.uuid);
+          if let Some(ps) = prof.account_proxies.get(&key_str) {
+            acc.proxy_url = ps.proxy_url.clone();
+            acc.proxy_via_relay = ps.proxy_via_relay;
+            acc.proxy_relay_url = ps.proxy_relay_url.clone();
+            acc.proxy_skip_system_proxy = ps.proxy_skip_system_proxy;
+            acc.proxy_pool_id = ps.proxy_pool_id.clone();
+            acc.proxy_pool_node_id = ps.proxy_pool_node_id.clone();
+            acc.proxy_session_nonce = ps.proxy_session_nonce.clone();
+            acc.proxy_updated_at_ms = ps.proxy_updated_at_ms;
+          } else {
+            acc.proxy_url = None;
+            acc.proxy_via_relay = false;
+            acc.proxy_relay_url = None;
+            acc.proxy_skip_system_proxy = false;
+            acc.proxy_pool_id = None;
+            acc.proxy_pool_node_id = None;
+            acc.proxy_session_nonce = None;
+            acc.proxy_updated_at_ms = None;
+          }
+        }
+      }
+      my_profile_cookies = Some(prof.account_cookies);
+      my_profile_local_storage = Some(prof.account_local_storage);
+      allow_proxy
+    } else {
+      (include_proxy || include_full_config) && !is_cross_platform_bundle
+    };
     let mut added_accounts = 0usize;
     let mut updated_accounts = 0usize;
     let mut merged_groups = 0usize;
@@ -1772,11 +1968,15 @@ impl SessionManager {
             locked.store.settings.browser_bridge = bb;
             restored_app_config = true;
           }
-          if !is_cross_platform_bundle {
-            if let Some(rp) = app_cfg.relay_proxy {
-              locked.store.settings.relay_proxy = rp;
-              restored_app_config = true;
+          if let Some(rp) = my_profile_relay.take().or_else(|| {
+            if !is_cross_platform_bundle {
+              app_cfg.relay_proxy
+            } else {
+              None
             }
+          }) {
+            locked.store.settings.relay_proxy = rp;
+            restored_app_config = true;
           }
           if let Some(prefs) = app_cfg.preferences {
             let s = &mut locked.store.settings;
@@ -1883,6 +2083,13 @@ impl SessionManager {
         }
       }
 
+      if include_proxy && platform::SUPPORTS_ACCOUNT_PROXY {
+        if let Some(rp) = my_profile_relay.take() {
+          locked.store.settings.relay_proxy = rp;
+          restored_app_config = true;
+        }
+      }
+
       let app_data_dir = locked.app_data_dir.clone();
       for acc in &locked.store.accounts {
         if !accepted_cookie_ts.contains_key(&(acc.provider_id.clone(), acc.uuid.clone())) {
@@ -1904,11 +2111,17 @@ impl SessionManager {
         if acc.provider_id.is_muse() {
           continue;
         }
-        if is_cross_platform_bundle && !acc.provider_id.is_cue() {
+        let has_own_compartment = my_profile_cookies.is_some();
+        if !has_own_compartment && is_cross_platform_bundle && !acc.provider_id.is_cue() {
           continue;
         }
         if acc.provider_id.is_web_isolated() {
-          if let Some(ls) = payload.account_local_storage.get(&key_str) {
+          let ls_opt = if let Some(ref prof_ls) = my_profile_local_storage {
+            prof_ls.get(&key_str)
+          } else {
+            payload.account_local_storage.get(&key_str)
+          };
+          if let Some(ls) = ls_opt {
             if !ls.entries.is_empty() && ls.origin.starts_with("https://") {
               pending_local_storage_writes.push((
                 AccountKey {
@@ -1921,7 +2134,17 @@ impl SessionManager {
             }
           }
         }
-        let Some(specs) = payload.account_cookies.get(&key_str) else {
+        let specs_opt = if acc.provider_id.is_cue() {
+          payload
+            .account_cookies
+            .get(&key_str)
+            .or_else(|| my_profile_cookies.as_ref().and_then(|m| m.get(&key_str)))
+        } else if let Some(ref prof_cookies) = my_profile_cookies {
+          prof_cookies.get(&key_str)
+        } else {
+          payload.account_cookies.get(&key_str)
+        };
+        let Some(specs) = specs_opt else {
           continue;
         };
         if specs.is_empty() {
