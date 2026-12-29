@@ -32,6 +32,13 @@ pub struct OpenMobileAccountPayload {
   pub is_cold_start: bool,
   #[serde(default)]
   pub desktop_bridge_script: Option<String>,
+  #[serde(default = "default_open_links_in_app")]
+  pub open_links_in_app: bool,
+}
+
+#[cfg(mobile)]
+fn default_open_links_in_app() -> bool {
+  true
 }
 
 #[cfg(mobile)]

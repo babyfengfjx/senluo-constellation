@@ -345,6 +345,7 @@ impl SessionManager {
         quota_text: None,
         quota_percent: None,
         quota_detail: None,
+        quota_updated_at_ms: None,
         auth_state: initial_auth,
         auth_updated_at_ms: if initial_auth == AuthState::Authenticated {
           now_ms()
@@ -368,6 +369,8 @@ impl SessionManager {
           proxy_raw = eff.to_string();
         }
       }
+      let del_key = format!("{}:{}", provider_id.as_str(), uuid);
+      locked.store.settings.deleted_accounts.remove(&del_key);
       locked.store.accounts.push(new_record);
       if let Err(err) = locked.persist_metadata() {
         locked.store.accounts.pop();
@@ -3496,10 +3499,24 @@ impl SessionManager {
     {
       store.last_committed = None;
     }
+    let deleted_ts = now_ms();
     for key in removed_keys {
+      let tombstone_key = format!("{}:{}", key.provider_id.as_str(), key.uuid);
+      store.settings.deleted_accounts.insert(tombstone_key, deleted_ts);
       if !store.pending_cleanup.contains(&key) {
         store.pending_cleanup.push(key);
       }
+    }
+    if store.settings.deleted_accounts.len() > 500 {
+      let mut by_ts: Vec<(String, u64)> = store
+        .settings
+        .deleted_accounts
+        .iter()
+        .map(|(k, v)| (k.clone(), *v))
+        .collect();
+      by_ts.sort_by(|a, b| b.1.cmp(&a.1));
+      by_ts.truncate(500);
+      store.settings.deleted_accounts = by_ts.into_iter().collect();
     }
     removed
   }
@@ -3760,6 +3777,20 @@ impl SessionManager {
       }
       if !locked.store.pending_cleanup.contains(&key) {
         locked.store.pending_cleanup.push(key.clone());
+      }
+      let tombstone_key = format!("{}:{}", key.provider_id.as_str(), key.uuid);
+      locked.store.settings.deleted_accounts.insert(tombstone_key, now_ms());
+      if locked.store.settings.deleted_accounts.len() > 500 {
+        let mut by_ts: Vec<(String, u64)> = locked
+          .store
+          .settings
+          .deleted_accounts
+          .iter()
+          .map(|(k, v)| (k.clone(), *v))
+          .collect();
+        by_ts.sort_by(|a, b| b.1.cmp(&a.1));
+        by_ts.truncate(500);
+        locked.store.settings.deleted_accounts = by_ts.into_iter().collect();
       }
       if let Err(error) = locked.persist_metadata() {
         locked.store = previous;

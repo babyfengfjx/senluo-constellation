@@ -165,6 +165,7 @@ class AccountWebOverlayHost(
     private lateinit var popupOverlayRoot: LinearLayout
     private lateinit var popupHeader: LinearLayout
     private lateinit var popupDomainLabel: TextView
+    private lateinit var openExternalPopupBtn: Button
     private lateinit var closePopupBtn: Button
     private lateinit var popupWebContainer: FrameLayout
     private lateinit var downloadBannerRoot: LinearLayout
@@ -191,6 +192,8 @@ class AccountWebOverlayHost(
     private var mainInputEnabled: Boolean = false
     private var popupInputEnabled: Boolean = false
     private var isConnectorOAuthPopup: Boolean = false
+    private var isExternalLinkPopup: Boolean = false
+    private var popupCurrentUrl: String = ""
     private var isConnectorOAuthMain: Boolean = false
     private var capturedIdentityHint: String? = null
     private var pendingFilePathCallback: ValueCallback<Array<Uri>>? = null
@@ -357,7 +360,11 @@ class AccountWebOverlayHost(
                     return
                 }
                 if (popupWebView != null) {
-                    destroyPopupWebView()
+                    if (isExternalLinkPopup && popupWebView?.canGoBack() == true) {
+                        popupWebView?.goBack()
+                    } else {
+                        destroyPopupWebView()
+                    }
                     return
                 }
                 returnToAccountList()
@@ -466,14 +473,36 @@ class AccountWebOverlayHost(
             )
         }
 
+        openExternalPopupBtn = Button(hostActivity).apply {
+            textSize = 12f
+            isAllCaps = false
+            visibility = View.GONE
+            minWidth = 0
+            minimumWidth = 0
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+            setTextColor(btnTextColor)
+            setOnClickListener {
+                val targetUrl = popupWebView?.url
+                    ?.takeIf { it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true) }
+                    ?: popupCurrentUrl
+                if (targetUrl.startsWith("http://", ignoreCase = true) || targetUrl.startsWith("https://", ignoreCase = true)) {
+                    openExternalBrowserFromPage(targetUrl)
+                }
+            }
+        }
+
         closePopupBtn = Button(hostActivity).apply {
             textSize = 12f
             isAllCaps = false
+            minWidth = 0
+            minimumWidth = 0
+            setPadding(dp(8), dp(4), dp(8), dp(4))
             setTextColor(btnTextColor)
             setOnClickListener { destroyPopupWebView() }
         }
 
         popupHeader.addView(popupDomainLabel)
+        popupHeader.addView(openExternalPopupBtn)
         popupHeader.addView(closePopupBtn)
 
         popupWebContainer = FrameLayout(hostActivity).apply {
@@ -1090,7 +1119,8 @@ class AccountWebOverlayHost(
             }
         }
 
-        closePopupBtn.text = AccountSessionLanguage.text("关闭认证", "Close")
+        openExternalPopupBtn.text = AccountSessionLanguage.text("外部打开", "Browser")
+        closePopupBtn.text = AccountSessionLanguage.text("关闭", "Close")
         downloadOpenBtn.text = AccountSessionLanguage.text("打开", "Open")
         downloadDirBtn.text = AccountSessionLanguage.text("下载目录", "Downloads")
 
@@ -1833,14 +1863,31 @@ class AccountWebOverlayHost(
                 val connectorAllowed = spec.providerId == "muse" && uri.scheme.equals("https", ignoreCase = true) &&
                     (isConnectorOAuthPopup || isMuseConnectorOAuthUrl(uri))
                 if (connectorAllowed) isConnectorOAuthPopup = true
-                if (popupLoadFailed || !boundOk ||
-                    (!AccountSessionCoordinator.hostMatchesAllowed(uri, spec.allowedHosts) && !connectorAllowed)
-                ) {
+                val httpExternalAllowed = spec.openLinksInApp &&
+                    (uri.scheme.equals("http", ignoreCase = true) || uri.scheme.equals("https", ignoreCase = true))
+                if (popupLoadFailed || !boundOk) {
                     destroyPopupWebView()
                     return
                 }
+                if (!AccountSessionCoordinator.hostMatchesAllowed(uri, spec.allowedHosts) && !connectorAllowed) {
+                    if (httpExternalAllowed) {
+                        isExternalLinkPopup = true
+                    } else {
+                        destroyPopupWebView()
+                        return
+                    }
+                }
+                popupCurrentUrl = url
                 val host = uri.host ?: ""
-                popupDomainLabel.text = AccountSessionLanguage.text("认证域名 · $host", "Sign-in domain · $host")
+                if (isExternalLinkPopup) {
+                    popupDomainLabel.text = AccountSessionLanguage.text("内置浏览 · $host", "In-app · $host")
+                    openExternalPopupBtn.visibility = View.VISIBLE
+                    closePopupBtn.text = AccountSessionLanguage.text("关闭", "Close")
+                } else {
+                    popupDomainLabel.text = AccountSessionLanguage.text("认证域名 · $host", "Sign-in domain · $host")
+                    openExternalPopupBtn.visibility = View.GONE
+                    closePopupBtn.text = AccountSessionLanguage.text("关闭认证", "Close")
+                }
                 popupOverlayRoot.visibility = View.VISIBLE
                 view.visibility = View.VISIBLE
                 view.isFocusable = true
@@ -1959,6 +2006,7 @@ class AccountWebOverlayHost(
             popupOverlayRoot.setBackgroundColor(Color.parseColor(if (dark) "#0F141F" else "#FFFFFF"))
             popupHeader.setBackgroundColor(Color.parseColor(if (dark) "#151B28" else "#F2F5FA"))
             popupDomainLabel.setTextColor(Color.parseColor(if (dark) "#F1F5F9" else "#111827"))
+            openExternalPopupBtn.setTextColor(Color.parseColor(if (dark) "#60A5FA" else "#2563EB"))
             closePopupBtn.setTextColor(Color.parseColor(if (dark) "#E2E8F0" else "#191919"))
             downloadBannerRoot.background = GradientDrawable().apply {
                 setColor(Color.parseColor(if (dark) "#182133" else "#FFFFFF"))
@@ -2185,12 +2233,98 @@ class AccountWebOverlayHost(
         popupWebView = null
         popupInputEnabled = false
         isConnectorOAuthPopup = false
+        isExternalLinkPopup = false
+        popupCurrentUrl = ""
         popupOverlayRoot.visibility = View.GONE
+        openExternalPopupBtn.visibility = View.GONE
         popupDomainLabel.text = ""
         popupWebContainer.removeAllViews()
         popup?.setDownloadListener(null)
         popup?.removeJavascriptInterface(AccountWebActivity.ANDROID_DOWNLOAD_BRIDGE_NAME)
         popup?.destroy()
+    }
+
+    @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
+    private fun openInAppLinkPopup(spec: AndroidAccountSessionSpec, rawUrl: String) {
+        if (!isHostActive || currentSpec !== spec) return
+        destroyPopupWebView()
+        val popup = WebView(hostActivity)
+        if (supportsMultiProfile()) {
+            try {
+                WebViewCompat.setProfile(popup, spec.uuid)
+                if (WebViewCompat.getProfile(popup).name != spec.uuid) {
+                    popup.destroy()
+                    openExternalBrowserFromPage(rawUrl)
+                    return
+                }
+            } catch (_: Throwable) {
+                popup.destroy()
+                openExternalBrowserFromPage(rawUrl)
+                return
+            }
+        }
+        isExternalLinkPopup = true
+        popupCurrentUrl = rawUrl
+        popupInputEnabled = true
+        configureAccountWebView(
+            wv = popup,
+            spec = spec,
+            supportMultipleWindows = false,
+            applyInitialSettings = true,
+            isPopup = true,
+        )
+        popup.webViewClient = object : WebViewClient() {
+            override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+                if (view !== popupWebView || url.isNullOrBlank()) return
+                popupCurrentUrl = url
+                val host = runCatching { Uri.parse(url).host }.getOrNull().orEmpty()
+                if (host.isNotEmpty()) {
+                    popupDomainLabel.text = AccountSessionLanguage.text("内置浏览 · $host", "In-app · $host")
+                }
+            }
+
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                val uri = request.url ?: return true
+                val scheme = uri.scheme?.lowercase() ?: ""
+                if (scheme == "http" || scheme == "https") {
+                    if (request.isForMainFrame) {
+                        popupCurrentUrl = uri.toString()
+                    }
+                    return false
+                }
+                return true
+            }
+
+            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                if (view === popupWebView) destroyPopupWebView()
+                return true
+            }
+        }
+        popup.webChromeClient = object : WebChromeClient() {
+            override fun onCloseWindow(window: WebView?) {
+                if (window === popupWebView) destroyPopupWebView()
+            }
+        }
+        popupWebView = popup
+        val initialHost = runCatching { Uri.parse(rawUrl).host }.getOrNull().orEmpty().ifEmpty { rawUrl }
+        popupDomainLabel.text = AccountSessionLanguage.text("内置浏览 · $initialHost", "In-app · $initialHost")
+        openExternalPopupBtn.text = AccountSessionLanguage.text("外部打开", "Browser")
+        openExternalPopupBtn.visibility = View.VISIBLE
+        closePopupBtn.text = AccountSessionLanguage.text("关闭", "Close")
+        popupWebContainer.removeAllViews()
+        popupWebContainer.addView(
+            popup,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        popupOverlayRoot.visibility = View.VISIBLE
+        popupOverlayRoot.bringToFront()
+        popup.visibility = View.VISIBLE
+        popup.isFocusable = true
+        popup.isFocusableInTouchMode = true
+        popup.loadUrl(rawUrl)
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -2433,7 +2567,21 @@ class AccountWebOverlayHost(
             )
             return true
         }
+        if (isPopup && isExternalLinkPopup && (uri.scheme.equals("http", ignoreCase = true) || uri.scheme.equals("https", ignoreCase = true))) {
+            popupCurrentUrl = raw
+            return false
+        }
         if (userInitiatedExternal) {
+            if (spec.openLinksInApp) {
+                if (!isPopup) {
+                    openInAppLinkPopup(spec, raw)
+                    return true
+                }
+                isExternalLinkPopup = true
+                popupCurrentUrl = raw
+                openExternalPopupBtn.visibility = View.VISIBLE
+                return false
+            }
             if (isPopup) destroyPopupWebView()
             openExternalBrowserFromPage(raw)
             return true
@@ -2629,7 +2777,13 @@ class AccountWebOverlayHost(
                     !serverMime?.substringBefore(';')?.trim().equals("application/octet-stream", ignoreCase = true)
                 ) {
                     if (openExternalOnNonAttachment) {
-                        uiHandler.post { openExternalBrowserFromPage(rawUrl) }
+                        uiHandler.post {
+                            if (spec.openLinksInApp) {
+                                openInAppLinkPopup(spec, rawUrl)
+                            } else {
+                                openExternalBrowserFromPage(rawUrl)
+                            }
+                        }
                     }
                     return@execute
                 }
@@ -2660,7 +2814,13 @@ class AccountWebOverlayHost(
                 if (confirmedDownload) {
                     onDownloadFailed(sessionGen, t.message ?: AccountSessionLanguage.text("网络下载失败", "Network download failed"))
                 } else if (probeAttachment && openExternalOnNonAttachment) {
-                    uiHandler.post { openExternalBrowserFromPage(rawUrl) }
+                    uiHandler.post {
+                        if (spec.openLinksInApp) {
+                            openInAppLinkPopup(spec, rawUrl)
+                        } else {
+                            openExternalBrowserFromPage(rawUrl)
+                        }
+                    }
                 }
             } finally {
                 conn?.disconnect()

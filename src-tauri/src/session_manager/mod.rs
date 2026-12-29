@@ -1164,6 +1164,7 @@ pub struct SessionManager {
   quota_refresh_running: AtomicBool,
   minimize_to_tray: AtomicBool,
   pub(crate) auto_approve: AtomicBool,
+  pub(crate) open_links_in_app: AtomicBool,
   ui_zoom_percent: AtomicU16,
   protocol_capture: AtomicBool,
   main_window_focused: AtomicBool,
@@ -1370,6 +1371,7 @@ impl SessionManager {
     #[cfg(desktop)]
     crate::platform::set_prevent_sleep(loaded.store.settings.prevent_sleep);
     let initial_auto_approve = loaded.store.settings.auto_approve;
+    let initial_open_links_in_app = loaded.store.settings.open_links_in_app;
     let initial_ui_zoom = normalize_ui_zoom_percent(loaded.store.settings.ui_zoom_percent);
     let initial_provider = loaded
       .store
@@ -1404,6 +1406,7 @@ impl SessionManager {
       quota_refresh_running: AtomicBool::new(false),
       minimize_to_tray: AtomicBool::new(initial_minimize),
       auto_approve: AtomicBool::new(initial_auto_approve),
+      open_links_in_app: AtomicBool::new(initial_open_links_in_app),
       ui_zoom_percent: AtomicU16::new(initial_ui_zoom),
       protocol_capture: AtomicBool::new(false),
       main_window_focused: AtomicBool::new(true),
@@ -4208,8 +4211,10 @@ impl SessionManager {
     valid_uuids: &HashSet<String>,
     active_uuids: &HashSet<String>,
   ) -> (Vec<(String, PathBuf)>, Vec<(String, PathBuf)>) {
-    const PER_ACCOUNT_CACHE_LIMIT_BYTES: u64 = 48 * 1024 * 1024;
-    const TOTAL_COLD_CACHE_LIMIT_BYTES: u64 = 256 * 1024 * 1024;
+    // 保留 WebView2 磁盘缓存（HTTP/Code Cache/Service Worker）以加速重启及升级后的首次渲染；
+    // 仅当单账号缓存超过 512 MB 或全量冷缓存总计超过 4 GB 时才触发清理。
+    const PER_ACCOUNT_CACHE_LIMIT_BYTES: u64 = 512 * 1024 * 1024;
+    const TOTAL_COLD_CACHE_LIMIT_BYTES: u64 = 4096 * 1024 * 1024;
     const CACHE_SUBDIRS: &[&str] = &[
       "EBWebView/Default/Cache",
       "EBWebView/Default/Code Cache",

@@ -22,6 +22,7 @@ data class AndroidAccountSessionSpec(
     val viewInstanceId: Long,
     val isColdStart: Boolean,
     val desktopBridgeScript: String? = null,
+    val openLinksInApp: Boolean = true,
 )
 
 interface AccountSessionHost {

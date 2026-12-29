@@ -820,6 +820,7 @@ type ModalMode =
       autoApprove: boolean;
       isolateSameProxyKeepAlive: boolean;
       sharedIpWarningEnabled: boolean;
+      openLinksInApp: boolean;
       maxWarmDesktopViews: number;
       idleReclaimMins: number;
       silentSyncIntervalMins: number;
@@ -9658,6 +9659,7 @@ function renderDesktopDetailDrawer(
               ? `<button class="wx-drawer-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-copy-cookie-uuid="${escapeHtml(acc.uuid)}" type="button">${tHtml("复制 Cookie")}</button>`
               : ""
           }
+          <button class="wx-drawer-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-refresh-quota-uuid="${escapeHtml(acc.uuid)}" type="button">${tHtml("刷新额度与头像")}</button>
           <button class="wx-drawer-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-reload-uuid="${escapeHtml(acc.uuid)}" type="button">${tHtml("刷新账号页面")}</button>
           <button class="wx-drawer-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-relogin-uuid="${escapeHtml(acc.uuid)}" type="button">${tHtml("清理会话并重登")}</button>
           ${isAccountVideoCooled(acc) ? `<button class="wx-drawer-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-clear-video-cooldown="${escapeHtml(acc.uuid)}" type="button">${tHtml("解除视频冷却")}</button>` : ""}
@@ -9812,6 +9814,7 @@ function renderDesktopStageArea(
                 ? `<button class="wx-hdr-btn icon-only danger" data-provider-id="${escapeHtml(activeAcc.providerId)}" data-remove-uuid="${escapeHtml(activeAcc.uuid)}" type="button" title="${tHtml("移除该账号")}">${ICON_TRASH}</button>`
                 : ""
             }
+            <button class="wx-hdr-btn" data-provider-id="${escapeHtml(activeAcc.providerId)}" data-refresh-quota-uuid="${escapeHtml(activeAcc.uuid)}" type="button" title="${tHtml("立即刷新当前账号的额度与头像并同步至云端")}">${tHtml("刷额度")}</button>
             <button class="wx-hdr-btn icon-only" data-provider-id="${escapeHtml(activeAcc.providerId)}" data-reload-uuid="${escapeHtml(activeAcc.uuid)}" type="button" title="${tHtml("刷新网页")}">${ICON_REFRESH}</button>
             <button id="desktop-drawer-toggle-btn" class="wx-hdr-btn icon-only ${drawerOpen ? "active" : ""}" type="button" title="${drawerOpen ? t("收起详情面板") : t("展开详情面板")}">${ICON_MORE_DOTS}</button>
             ${renderDesktopLeftStageSplitBtn()}
@@ -13478,6 +13481,13 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
         <div class="modal-hint">${tHtml("启动或切回前台时自动检测新版本，校验 SHA-256 后自动调起系统安装器覆盖升级。")}</div>
       </div>
       ` : ""}
+      <div class="setting-field">
+        <label class="setting-row" for="modal-open-links-in-app-checkbox">
+          <span class="setting-label">${tHtml("内置隔离浏览器打开链接")}</span>
+          <input id="modal-open-links-in-app-checkbox" class="setting-checkbox" type="checkbox" ${modal.openLinksInApp ? "checked" : ""} ${saving ? "disabled" : ""} />
+        </label>
+        <div class="modal-hint">${tHtml("开启后，点击对话内的外部网页链接会在当前账号的独立隔离环境与代理内打开（支持随时一键切换「外部浏览器打开」），减少跨环境跳转风控；关闭后直接调用系统/手机浏览器。")}</div>
+      </div>
       <div class="appearance-section">
         <div class="appearance-row-head">
           <div>
@@ -17886,9 +17896,11 @@ function renderAccountRowHtml(
               <button class="reorder-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-move-uuid="${escapeHtml(acc.uuid)}" data-move-dir="down" title="${tHtml("下移")}" aria-label="${tHtml("下移")}" type="button" ${idx === totalCount - 1 ? "disabled" : ""}>▼</button>
             </div>
           ` : ""}
-      ${!isMobile ? `
+          ${isMobile ? `
+            <button class="action-icon-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-refresh-quota-uuid="${escapeHtml(acc.uuid)}" title="${tHtml("刷新额度与头像")}" type="button" ${switching ? "disabled" : ""}>${ICON_REFRESH}</button>
+          ` : `
             <button class="action-icon-btn ${switching ? "spinning" : ""}" data-provider-id="${escapeHtml(acc.providerId)}" data-reload-uuid="${escapeHtml(acc.uuid)}" title="${tHtml("强制刷新页面")}" type="button" ${switching ? "disabled" : ""}>${ICON_REFRESH}</button>
-          ` : ""}
+          `}
           ${supportsCookieCopy ? `
             <button class="action-icon-btn copy-cookie-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-copy-cookie-uuid="${escapeHtml(acc.uuid)}" data-copy-label="${tHtml("复制 Cookie")}" aria-label="${tHtml("复制 Cookie")}" type="button">
               <span class="copy-cookie-icon" aria-hidden="true"></span>
@@ -27252,6 +27264,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       autoApprove: Boolean(state.settings.autoApprove),
       isolateSameProxyKeepAlive: Boolean(state.settings.isolateSameProxyKeepAlive),
       sharedIpWarningEnabled: state.settings.sharedIpWarningEnabled ?? true,
+      openLinksInApp: state.settings.openLinksInApp ?? true,
       maxWarmDesktopViews: Math.max(
         2,
         Math.min(
@@ -31452,6 +31465,24 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     });
   });
 
+  document.querySelectorAll<HTMLElement>("[data-refresh-quota-uuid]").forEach((btn) => {
+    btn.addEventListener("click", async (ev) => {
+      ev.stopPropagation();
+      const uuid = btn.dataset.refreshQuotaUuid;
+      if (!uuid) return;
+      const targetPid = resolveElementProviderId(btn, provider.id);
+      const prevDisabled = (btn as HTMLButtonElement).disabled;
+      (btn as HTMLButtonElement).disabled = true;
+      btn.classList.add("spinning");
+      try {
+        await callCommand("refresh_account_quota_now", { providerId: targetPid, uuid });
+      } finally {
+        (btn as HTMLButtonElement).disabled = prevDisabled;
+        btn.classList.remove("spinning");
+      }
+    });
+  });
+
   document.querySelectorAll<HTMLElement>("[data-reload-uuid]").forEach((btn) => {
     btn.addEventListener("click", async (ev) => {
       ev.stopPropagation();
@@ -32508,6 +32539,11 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   document.querySelector<HTMLInputElement>("#modal-shared-ip-warning-checkbox")?.addEventListener("change", (ev) => {
     if (modal.kind === "settings") {
       modal.sharedIpWarningEnabled = (ev.currentTarget as HTMLInputElement).checked;
+    }
+  });
+  document.querySelector<HTMLInputElement>("#modal-open-links-in-app-checkbox")?.addEventListener("change", (ev) => {
+    if (modal.kind === "settings") {
+      modal.openLinksInApp = (ev.currentTarget as HTMLInputElement).checked;
     }
   });
   document.querySelector<HTMLInputElement>("#modal-protocol-transport-checkbox")?.addEventListener("change", (ev) => {
@@ -35268,6 +35304,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
           autoApprove: false,
           isolateSameProxyKeepAlive: currentModal.isolateSameProxyKeepAlive,
           sharedIpWarningEnabled: currentModal.sharedIpWarningEnabled,
+          openLinksInApp: currentModal.openLinksInApp,
           maxWarmDesktopViews: currentModal.maxWarmDesktopViews,
           idleReclaimMins: currentModal.idleReclaimMins,
           silentSyncIntervalMins: 0,

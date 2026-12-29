@@ -58,6 +58,8 @@ pub struct SyncAppPreferences {
   pub isolate_same_proxy_keep_alive: Option<bool>,
   #[serde(default)]
   pub shared_ip_warning_enabled: Option<bool>,
+  #[serde(default)]
+  pub open_links_in_app: Option<bool>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub max_warm_desktop_views: Option<u8>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -165,6 +167,8 @@ pub struct PlatformSyncProfile {
   pub proxy_pools: Vec<ProxyPool>,
   #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
   pub deleted_proxy_pools: BTreeMap<String, u64>,
+  #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+  pub deleted_accounts: BTreeMap<String, u64>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub relay_proxy: Option<RelayProxyConfig>,
   #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -204,6 +208,8 @@ pub struct SyncBundlePayload {
   pub proxy_pools: Vec<ProxyPool>,
   #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
   pub deleted_proxy_pools: BTreeMap<String, u64>,
+  #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+  pub deleted_accounts: BTreeMap<String, u64>,
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   pub provider_order: Vec<String>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2810,6 +2816,7 @@ mod tests {
         uuid: "11111111-1111-4111-8111-111111111111".to_string(),
         alias: "work@example.com".to_string(),
         account_email: None,
+        two_factor_note: None,
         group_name: None,
         created_at_ms: 1700000000000,
         auto_alias: false,
@@ -2820,11 +2827,13 @@ mod tests {
         proxy_pool_id: None,
         proxy_pool_node_id: None,
         proxy_session_nonce: None,
+        proxy_updated_at_ms: None,
         timezone: Some("America/New_York".to_string()),
         avatar_url: None,
         quota_text: None,
         quota_percent: None,
         quota_detail: None,
+        quota_updated_at_ms: None,
         auth_state: AuthState::Authenticated,
         auth_updated_at_ms: 0,
         cookie_expires_at_ms: None,
@@ -2861,6 +2870,8 @@ mod tests {
         dynamic_rotating: false,
         updated_at_ms: 1700000000000,
       }],
+      deleted_proxy_pools: BTreeMap::new(),
+      deleted_accounts: BTreeMap::new(),
       provider_order: Vec::new(),
       app_config: Some(SyncAppConfigBundle {
         computer_use: Some(ComputerUseSettings {

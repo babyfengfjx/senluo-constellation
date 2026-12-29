@@ -138,6 +138,7 @@ class OpenSessionArgs {
     var viewInstanceId: Long = 0L
     var isColdStart: Boolean = false
     var desktopBridgeScript: String? = null
+    var openLinksInApp: Boolean = true
 }
 
 @InvokeArg
@@ -724,6 +725,7 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
                         viewInstanceId = args.viewInstanceId,
                         isColdStart = args.isColdStart,
                         desktopBridgeScript = args.desktopBridgeScript,
+                        openLinksInApp = args.openLinksInApp,
                     )
 
                     val compActivity = activity as? ComponentActivity

@@ -795,6 +795,8 @@ pub struct AppSettings {
   pub isolate_same_proxy_keep_alive: bool,
   #[serde(default = "default_true")]
   pub shared_ip_warning_enabled: bool,
+  #[serde(default = "default_true")]
+  pub open_links_in_app: bool,
   #[serde(default = "default_max_warm_desktop_views")]
   pub max_warm_desktop_views: u8,
   #[serde(default = "default_idle_reclaim_mins")]
@@ -861,6 +863,8 @@ pub struct AppSettings {
   pub user_avatar_url: Option<String>,
   #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
   pub deleted_proxy_pools: BTreeMap<String, u64>,
+  #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+  pub deleted_accounts: BTreeMap<String, u64>,
 }
 
 impl Default for AppSettings {
@@ -876,6 +880,7 @@ impl Default for AppSettings {
       auto_approve: false,
       isolate_same_proxy_keep_alive: false,
       shared_ip_warning_enabled: true,
+      open_links_in_app: true,
       max_warm_desktop_views: default_max_warm_desktop_views(),
       idle_reclaim_mins: default_idle_reclaim_mins(),
       silent_sync_interval_mins: default_silent_sync_interval_mins(),
@@ -909,6 +914,7 @@ impl Default for AppSettings {
       muse_video_max_switches: default_muse_video_max_switches(),
       user_avatar_url: None,
       deleted_proxy_pools: BTreeMap::new(),
+      deleted_accounts: BTreeMap::new(),
     }
   }
 }
@@ -1116,6 +1122,8 @@ pub struct AccountRecord {
   pub quota_percent: Option<u8>,
   #[serde(default)]
   pub quota_detail: Option<QuotaDetail>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub quota_updated_at_ms: Option<u64>,
   #[serde(default)]
   pub auth_state: AuthState,
   #[serde(default)]
@@ -2450,6 +2458,17 @@ fn migrate_from_value(root: impl std::borrow::Borrow<Value>) -> Result<(Accounts
         .and_then(|v| v.as_str())
         .and_then(normalize_two_factor_note);
 
+      let proxy_updated_at_ms = item_obj
+        .get("proxyUpdatedAtMs")
+        .or_else(|| item_obj.get("proxy_updated_at_ms"))
+        .and_then(|v| v.as_u64())
+        .filter(|&v| v > 0);
+      let quota_updated_at_ms = item_obj
+        .get("quotaUpdatedAtMs")
+        .or_else(|| item_obj.get("quota_updated_at_ms"))
+        .and_then(|v| v.as_u64())
+        .filter(|&v| v > 0);
+
       accounts.push(AccountRecord {
         provider_id,
         uuid,
@@ -2466,12 +2485,13 @@ fn migrate_from_value(root: impl std::borrow::Borrow<Value>) -> Result<(Accounts
         proxy_pool_id,
         proxy_pool_node_id,
         proxy_session_nonce,
-        proxy_updated_at_ms: None,
+        proxy_updated_at_ms,
         timezone,
         avatar_url,
         quota_text,
         quota_percent,
         quota_detail,
+        quota_updated_at_ms,
         auth_state,
         auth_updated_at_ms,
         cookie_expires_at_ms,
@@ -2588,6 +2608,13 @@ fn migrate_from_value(root: impl std::borrow::Borrow<Value>) -> Result<(Accounts
       .and_then(|v| v.as_bool())
     {
       settings.shared_ip_warning_enabled = shared_ip_warn;
+    }
+    if let Some(open_in_app) = settings_obj
+      .get("openLinksInApp")
+      .or_else(|| settings_obj.get("open_links_in_app"))
+      .and_then(|v| v.as_bool())
+    {
+      settings.open_links_in_app = open_in_app;
     }
     if let Some(max_warm) = settings_obj
       .get("maxWarmDesktopViews")

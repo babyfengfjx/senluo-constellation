@@ -781,10 +781,39 @@ class AccountWebActivity : AppCompatActivity(), AccountSessionHost {
                   if (/email|password|phone|code|otp|search|搜索|邮箱|密码|手机|验证码/.test(n)) return false;
                   return el.getBoundingClientRect().width >= 100;
                 });
-                const out = (auth, loggedOut) => JSON.stringify({
-                  auth, loggedOut, typed: '', email: '', avatar: '', quotaText: '', quotaPct: -1, quotaDetail: ''
+                const readStrictAvatar = () => {
+                  try {
+                    const bad = /(?:favicon|logo|icon|default[-_]?avatar|placeholder|blank|spinner|loader)/i;
+                    const sels = [
+                      '[data-hatch-avatar-host] img',
+                      '[data-hatch-avatar-host] video',
+                      '[data-hatch-media-owner="avatar-layer"]',
+                      '[data-avatar-parity-side] img',
+                      'button[aria-label*="Profile" i] img',
+                      'button[aria-label*="Account" i] img',
+                      'button[aria-label*="User" i] img',
+                      'header [class*="avatar" i] img',
+                      'nav [class*="avatar" i] img',
+                      '[class*="avatar" i] img',
+                      'img[alt*="avatar" i]'
+                    ];
+                    for (const sel of sels) {
+                      const list = document.querySelectorAll(sel);
+                      for (const el of list) {
+                        if (el.closest && el.closest('.landing-rebus-avatar-slot')) continue;
+                        const u = (el.tagName === 'VIDEO' ? (el.poster || '') : (el.currentSrc || el.src || '')).trim();
+                        if (!u || !/^https:\/\//i.test(u) || u.length >= 2000 || bad.test(u)) continue;
+                        if (el.tagName === 'IMG' && (!el.complete || el.naturalWidth < 24 || el.naturalHeight < 24)) continue;
+                        return u;
+                      }
+                    }
+                  } catch (_) {}
+                  return '';
+                };
+                const out = (auth, loggedOut, avatar = '') => JSON.stringify({
+                  auth, loggedOut, typed: '', email: '', avatar, quotaText: '', quotaPct: -1, quotaDetail: ''
                 });
-                if (hasComposer) return out(true, false);
+                if (hasComposer) return out(true, false, readStrictAvatar());
                 const hasLoginInput = Array.from(document.querySelectorAll('input')).some((el) => {
                   if (!vis(el)) return false;
                   const t = (el.getAttribute('type') || 'text').toLowerCase();

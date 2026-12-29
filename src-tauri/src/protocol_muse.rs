@@ -37,6 +37,24 @@ static MUSE_CREDS_CACHE: OnceLock<Mutex<HashMap<String, (MuseGatewayCreds, Insta
 static MUSE_SUB_ACTION_ID: OnceLock<Mutex<Option<String>>> = OnceLock::new();
 static MUSE_SIDE_CHAT_CACHE: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
 
+pub(crate) fn current_muse_sub_action_id() -> String {
+  MUSE_SUB_ACTION_ID
+    .get_or_init(|| Mutex::new(None))
+    .lock()
+    .ok()
+    .and_then(|g| g.clone())
+    .unwrap_or_else(|| DEFAULT_MUSE_SUB_ACTION_ID.to_string())
+}
+
+pub(crate) fn set_muse_sub_action_id(id: String) {
+  let clean = id.trim();
+  if (32..=64).contains(&clean.len()) && clean.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if let Ok(mut g) = MUSE_SUB_ACTION_ID.get_or_init(|| Mutex::new(None)).lock() {
+      *g = Some(clean.to_string());
+    }
+  }
+}
+
 fn side_chat_cache() -> &'static Mutex<HashMap<String, String>> {
   MUSE_SIDE_CHAT_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }

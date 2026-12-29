@@ -238,6 +238,7 @@ impl SessionManager {
       notes,
       proxy_pools,
       deleted_proxy_pools,
+      deleted_accounts,
       provider_order,
       app_config,
     ) = {
@@ -403,6 +404,7 @@ impl SessionManager {
             auto_approve: Some(s.auto_approve),
             isolate_same_proxy_keep_alive: Some(s.isolate_same_proxy_keep_alive),
             shared_ip_warning_enabled: Some(s.shared_ip_warning_enabled),
+            open_links_in_app: Some(s.open_links_in_app),
             max_warm_desktop_views: Some(s.max_warm_desktop_views),
             idle_reclaim_mins: Some(s.idle_reclaim_mins),
             silent_sync_interval_mins: Some(s.silent_sync_interval_mins),
@@ -434,6 +436,7 @@ impl SessionManager {
       } else {
         std::collections::BTreeMap::new()
       };
+      let deleted_accounts = locked.store.settings.deleted_accounts.clone();
       (
         accounts,
         group_chats,
@@ -444,6 +447,7 @@ impl SessionManager {
         locked.store.notes.clone(),
         proxy_pools,
         deleted_proxy_pools,
+        deleted_accounts,
         locked.store.settings.provider_order.clone(),
         app_config,
       )
@@ -719,6 +723,7 @@ impl SessionManager {
       notes,
       proxy_pools: Vec::new(),
       deleted_proxy_pools: std::collections::BTreeMap::new(),
+      deleted_accounts,
       provider_order,
       app_config: shared_app_config,
       platform_profiles,
@@ -1175,6 +1180,91 @@ impl SessionManager {
         }
       }
 
+      // 同步账号删除墓碑：防止已移除的旧账号被云端或另一端旧快照复活
+      for (del_key, del_ts) in payload.deleted_accounts {
+        let clean_key = del_key.trim().to_ascii_lowercase();
+        if clean_key.is_empty() || del_ts == 0 {
+          continue;
+        }
+        let entry = locked
+          .store
+          .settings
+          .deleted_accounts
+          .entry(clean_key)
+          .or_insert(0);
+        if del_ts > *entry {
+          *entry = del_ts;
+        }
+      }
+      if locked.store.settings.deleted_accounts.len() > 500 {
+        let mut by_ts: Vec<(String, u64)> = locked
+          .store
+          .settings
+          .deleted_accounts
+          .iter()
+          .map(|(k, v)| (k.clone(), *v))
+          .collect();
+        by_ts.sort_by(|a, b| b.1.cmp(&a.1));
+        by_ts.truncate(500);
+        locked.store.settings.deleted_accounts = by_ts.into_iter().collect();
+      }
+      let deleted_accounts_snapshot = locked.store.settings.deleted_accounts.clone();
+      let tombstoned_local_keys: HashSet<AccountKey> = locked
+        .store
+        .accounts
+        .iter()
+        .filter(|acc| {
+          let k = format!("{}:{}", acc.provider_id.as_str(), acc.uuid);
+          deleted_accounts_snapshot
+            .get(&k)
+            .is_some_and(|&del_ts| del_ts >= acc.created_at_ms)
+        })
+        .map(|acc| AccountKey {
+          provider_id: acc.provider_id.clone(),
+          uuid: acc.uuid.clone(),
+        })
+        .collect();
+      if !tombstoned_local_keys.is_empty() {
+        let pruned = Self::remove_accounts_from_store(&mut locked.store, &tombstoned_local_keys);
+        if !pruned.is_empty() {
+          locked
+            .last_active_per_provider
+            .retain(|_, v| !tombstoned_local_keys.contains(v));
+          locked
+            .account_page_errors
+            .retain(|k, _| !tombstoned_local_keys.contains(k));
+          locked
+            .cookie_identity_hints
+            .retain(|k, _| !tombstoned_local_keys.contains(k));
+          if locked
+            .active_slot
+            .as_ref()
+            .is_some_and(|s| tombstoned_local_keys.contains(&s.account_key))
+          {
+            locked.active_slot = None;
+            self.active_view_id.store(0, Ordering::SeqCst);
+          }
+          #[cfg(desktop)]
+          {
+            let mut closed_any = false;
+            for tk in &tombstoned_local_keys {
+              if let Some(entry) = locked.warm_pool.remove(tk) {
+                Self::close_warm_entry(app, entry);
+                closed_any = true;
+              }
+            }
+            if closed_any {
+              Self::apply_desktop_layout_locked(app, &locked);
+            }
+          }
+          crate::observability::log_event(
+            "INFO",
+            "cloud.sync",
+            &format!("pruned_tombstoned_accounts={}", pruned.len()),
+          );
+        }
+      }
+
       for mut incoming in payload.accounts {
         let Some(norm_uuid) = normalize_uuid(&incoming.uuid) else {
           continue;
@@ -1183,6 +1273,12 @@ impl SessionManager {
           continue;
         }
         incoming.uuid = norm_uuid.clone();
+        let tombstone_key = format!("{}:{}", incoming.provider_id.as_str(), norm_uuid);
+        if let Some(&del_ts) = deleted_accounts_snapshot.get(&tombstone_key) {
+          if del_ts >= incoming.created_at_ms {
+            continue;
+          }
+        }
         if locked.store.accounts.iter().any(|existing| {
           existing.uuid == norm_uuid && existing.provider_id != incoming.provider_id
         }) {
@@ -1443,10 +1539,46 @@ impl SessionManager {
           }
           if incoming.avatar_url.is_some()
             && (existing.avatar_url.is_none()
+              || (incoming
+                .avatar_url
+                .as_deref()
+                .is_some_and(|s| s.starts_with("data:image/"))
+                && !existing
+                  .avatar_url
+                  .as_deref()
+                  .is_some_and(|s| s.starts_with("data:image/")))
               || accept_cookie
               || incoming.auth_updated_at_ms >= existing.auth_updated_at_ms)
           {
             existing.avatar_url = incoming.avatar_url;
+          }
+          // 跨端同步额度信息（PC ↔ 手机保持一致，按最新 quota_updated_at_ms 覆盖或补全缺失额度）
+          let incoming_has_real_quota = incoming.quota_detail.is_some()
+            || incoming.quota_text.as_deref().is_some_and(|qt| {
+              let t = qt.trim();
+              !t.is_empty() && t != "额度充足" && t != "正在同步额度…"
+            });
+          if incoming_has_real_quota {
+            let inc_q_ts = incoming.quota_updated_at_ms.unwrap_or(0);
+            let cur_q_ts = existing.quota_updated_at_ms.unwrap_or(0);
+            let cur_missing_detail = existing.quota_detail.is_none();
+            if (cur_missing_detail && incoming.quota_detail.is_some())
+              || (inc_q_ts > 0 && inc_q_ts >= cur_q_ts)
+              || (cur_q_ts == 0 && existing.quota_text.is_none())
+            {
+              if incoming.quota_detail.is_some() {
+                existing.quota_detail = incoming.quota_detail;
+              }
+              if incoming.quota_text.is_some() {
+                existing.quota_text = incoming.quota_text;
+              }
+              if incoming.quota_percent.is_some() || existing.quota_detail.is_some() {
+                existing.quota_percent = incoming.quota_percent;
+              }
+              if inc_q_ts > cur_q_ts {
+                existing.quota_updated_at_ms = Some(inc_q_ts);
+              }
+            }
           }
           if incoming.lightweight_chat
             && !existing.provider_id.is_muse()
@@ -2011,6 +2143,10 @@ impl SessionManager {
             }
             if let Some(v) = prefs.shared_ip_warning_enabled {
               s.shared_ip_warning_enabled = v;
+            }
+            if let Some(v) = prefs.open_links_in_app {
+              s.open_links_in_app = v;
+              self.open_links_in_app.store(v, Ordering::SeqCst);
             }
             if let Some(v) = prefs.max_warm_desktop_views {
               s.max_warm_desktop_views = crate::storage::normalize_max_warm_desktop_views(v);

@@ -2691,6 +2691,7 @@ impl SessionManager {
         timezone,
         timezone_init_script,
         desktop_bridge_script,
+        open_links_in_app: self.open_links_in_app.load(Ordering::SeqCst),
         switch_seq: expected_seq,
         view_instance_id,
         is_cold_start: false,

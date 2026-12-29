@@ -1712,6 +1712,20 @@ async fn reload_account(
 }
 
 #[tauri::command]
+async fn refresh_account_quota_now(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  provider_id: String,
+  uuid: String,
+) -> Result<ManagerSnapshot, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以刷新额度与头像".to_string());
+  }
+  mgr.refresh_account_quota_now(&app, &provider_id, &uuid).await
+}
+
+#[tauri::command]
 async fn clear_account_data(
   app: AppHandle,
   mgr: State<'_, Arc<SessionManager>>,
@@ -1854,6 +1868,7 @@ async fn update_app_settings(
   auto_approve: Option<bool>,
   isolate_same_proxy_keep_alive: Option<bool>,
   shared_ip_warning_enabled: Option<bool>,
+  open_links_in_app: Option<bool>,
   max_warm_desktop_views: Option<u8>,
   idle_reclaim_mins: Option<u16>,
   silent_sync_interval_mins: Option<u16>,
@@ -1892,6 +1907,7 @@ async fn update_app_settings(
       auto_approve,
       isolate_same_proxy_keep_alive,
       shared_ip_warning_enabled,
+      open_links_in_app,
       max_warm_desktop_views,
       idle_reclaim_mins,
       silent_sync_interval_mins,
@@ -4774,6 +4790,7 @@ pub fn run() {
       reorder_providers,
       reorder_group_chats,
       reload_account,
+      refresh_account_quota_now,
       clear_account_data,
       clear_account_video_cooldown,
       set_user_avatar,

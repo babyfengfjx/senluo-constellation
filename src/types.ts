@@ -358,6 +358,7 @@ export interface AppSettings {
   autoApprove: boolean;
   isolateSameProxyKeepAlive: boolean;
   sharedIpWarningEnabled?: boolean;
+  openLinksInApp?: boolean;
   maxWarmDesktopViews?: number;
   idleReclaimMins?: number;
   silentSyncIntervalMins: number;
@@ -520,6 +521,7 @@ export interface AccountRecord {
   quotaText: string | null;
   quotaPercent: number | null;
   quotaDetail: QuotaDetail | null;
+  quotaUpdatedAtMs?: number | null;
   authState: AuthState;
   cookieExpiresAtMs: number | null;
   cookieSessionOnly: boolean;

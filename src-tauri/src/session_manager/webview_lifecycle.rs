@@ -2402,46 +2402,63 @@ impl SessionManager {
         });
         return tauri::webview::NewWindowResponse::Deny;
       }
+      let open_links_in_app = mgr_for_popup.open_links_in_app.load(Ordering::SeqCst);
+      let is_external_link_popup = Arc::new(AtomicBool::new(false));
+      let mut external_link_target_url: Option<Url> = None;
       if let Some(unwrapped) = Self::unwrap_link_shim_url(&url) {
         if matches!(
           classify_top_level_url(&spec_for_popup, &unwrapped, false),
           NavigationDecision::Deny
         ) && !Self::has_explicit_download_hint(&unwrapped)
         {
-          let _ = open::that_detached(unwrapped.as_str());
-          return tauri::webview::NewWindowResponse::Deny;
+          if open_links_in_app && matches!(unwrapped.scheme(), "https" | "http") {
+            is_external_link_popup.store(true, Ordering::SeqCst);
+            external_link_target_url = Some(unwrapped);
+          } else {
+            let _ = open::that_detached(unwrapped.as_str());
+            return tauri::webview::NewWindowResponse::Deny;
+          }
         }
       }
       let decision = classify_top_level_url(&spec_for_popup, &url, true);
       let is_connector_oauth_popup = Arc::new(AtomicBool::new(false));
-      match decision {
-        NavigationDecision::ExternalGoogleOAuth => {
-          let mgr_ext = Arc::clone(&mgr_for_popup);
-          let app_ext = app_for_popup.clone();
-          let key_ext = key_for_popup.clone();
-          let oauth_url = url.to_string();
-          tauri::async_runtime::spawn(async move {
-            mgr_ext
-              .handle_external_google_oauth(&app_ext, key_ext, view_instance_id, oauth_url)
-              .await;
-          });
-          return tauri::webview::NewWindowResponse::Deny;
-        }
-        NavigationDecision::Deny => {
-          if key_for_popup.provider_id.is_muse() && Self::is_muse_connector_oauth_url(&url) {
-            is_connector_oauth_popup.store(true, Ordering::SeqCst);
-          } else {
-            if matches!(url.scheme(), "https" | "http") {
-              let _ = open::that_detached(url.as_str());
-            }
+      if !is_external_link_popup.load(Ordering::SeqCst) {
+        match decision {
+          NavigationDecision::ExternalGoogleOAuth => {
+            let mgr_ext = Arc::clone(&mgr_for_popup);
+            let app_ext = app_for_popup.clone();
+            let key_ext = key_for_popup.clone();
+            let oauth_url = url.to_string();
+            tauri::async_runtime::spawn(async move {
+              mgr_ext
+                .handle_external_google_oauth(&app_ext, key_ext, view_instance_id, oauth_url)
+                .await;
+            });
             return tauri::webview::NewWindowResponse::Deny;
           }
+          NavigationDecision::Deny => {
+            if key_for_popup.provider_id.is_muse() && Self::is_muse_connector_oauth_url(&url) {
+              is_connector_oauth_popup.store(true, Ordering::SeqCst);
+            } else if open_links_in_app && matches!(url.scheme(), "https" | "http") {
+              is_external_link_popup.store(true, Ordering::SeqCst);
+            } else {
+              if matches!(url.scheme(), "https" | "http") {
+                let _ = open::that_detached(url.as_str());
+              }
+              return tauri::webview::NewWindowResponse::Deny;
+            }
+          }
+          NavigationDecision::AllowBlank | NavigationDecision::AllowHttps => {}
         }
-        NavigationDecision::AllowBlank | NavigationDecision::AllowHttps => {}
       }
 
       let popup_idx = popup_counter.fetch_add(1, Ordering::SeqCst);
-      let popup_label = format!("auth-popup-{view_instance_id}-{popup_idx}");
+      let is_ext_browser_popup = is_external_link_popup.load(Ordering::SeqCst);
+      let popup_label = if is_ext_browser_popup {
+        format!("inapp-link-{view_instance_id}-{popup_idx}")
+      } else {
+        format!("auth-popup-{view_instance_id}-{popup_idx}")
+      };
       let popup_label_for_close = popup_label.clone();
       let popup_label_for_slot = popup_label.clone();
       let popup_label_for_dl = popup_label.clone();
@@ -2459,7 +2476,16 @@ impl SessionManager {
       let spec_popup_nav = spec_for_popup.clone();
       let key_popup_nav = key_for_popup.clone();
 
-      let popup_title = Self::format_popup_title(&url);
+      let popup_title = if is_ext_browser_popup {
+        let host_lbl = external_link_target_url
+          .as_ref()
+          .unwrap_or(&url)
+          .host_str()
+          .unwrap_or("内置隔离浏览器");
+        format!("内置隔离浏览器 · {host_lbl}")
+      } else {
+        Self::format_popup_title(&url)
+      };
 
       let popup_mgr_dl = Arc::clone(&mgr_for_popup_dl);
       let popup_app_dl = app_for_popup_dl.clone();
@@ -2474,7 +2500,50 @@ impl SessionManager {
       )
       .disable_drag_drop_handler()
       .window_features(features);
-      if !popup_is_strict {
+      if is_ext_browser_popup {
+        popup_builder = popup_builder
+          .inner_size(1100.0, 760.0)
+          .resizable(true)
+          .initialization_script(
+            r#"(() => {
+              if (window !== window.top) return;
+              const mountBar = () => {
+                try {
+                  if (document.getElementById('__senluo_inapp_bar_host')) return;
+                  const root = document.documentElement || document.body;
+                  if (!root) return;
+                  const host = document.createElement('div');
+                  host.id = '__senluo_inapp_bar_host';
+                  host.style.cssText = 'position:fixed;right:14px;bottom:14px;z-index:2147483647;pointer-events:auto;';
+                  const shadow = host.attachShadow({ mode: 'closed' });
+                  shadow.innerHTML = `<style>
+                    .pill{display:flex;align-items:center;gap:6px;padding:6px 10px;border-radius:999px;background:rgba(15,23,42,0.88);backdrop-filter:blur(10px);border:1px solid rgba(148,163,184,0.32);box-shadow:0 8px 24px rgba(0,0,0,0.36);font-family:system-ui,-apple-system,sans-serif;font-size:12px;color:#f1f5f9;}
+                    button{border:none;background:rgba(255,255,255,0.08);color:#f8fafc;border-radius:999px;padding:4px 9px;cursor:pointer;font-size:12px;line-height:1.2;transition:background .15s;}
+                    button:hover{background:rgba(59,130,246,0.45);}
+                    .ext{background:rgba(37,99,235,0.85);font-weight:600;}
+                    .ext:hover{background:rgba(59,130,246,1);}
+                  </style>
+                  <div class="pill">
+                    <button id="b" title="后退">←</button>
+                    <button id="r" title="刷新">↻</button>
+                    <button id="e" class="ext" title="在系统默认外部浏览器中打开当前页面">↗ 外部浏览器</button>
+                  </div>`;
+                  shadow.getElementById('b').addEventListener('click', () => history.back());
+                  shadow.getElementById('r').addEventListener('click', () => location.reload());
+                  shadow.getElementById('e').addEventListener('click', () => {
+                    try { location.href = 'senluo-desktop://open-external?url=' + encodeURIComponent(location.href); } catch (_) {}
+                  });
+                  root.appendChild(host);
+                } catch (_) {}
+              };
+              if (document.readyState === 'loading') {
+                document.addEventListener('DOMContentLoaded', mountBar, { once: true });
+              } else {
+                mountBar();
+              }
+            })();"#,
+          );
+      } else if !popup_is_strict {
         let popup_auto_approve_js = format!(
           "window.__maamAutoApprove = {};",
           if mgr_for_popup.auto_approve.load(Ordering::SeqCst) {
@@ -2539,6 +2608,36 @@ impl SessionManager {
         }
       })
       .on_navigation(move |nav_url| {
+        if nav_url.scheme() == "senluo-desktop" && nav_url.host_str() == Some("open-external") {
+          if let Some(ext_url) = nav_url
+            .query_pairs()
+            .find(|(k, _)| k == "url")
+            .map(|(_, v)| v.into_owned())
+            .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
+          {
+            let _ = open::that_detached(ext_url);
+          }
+          return false;
+        }
+        if is_external_link_popup.load(Ordering::SeqCst) {
+          if !alive_popup_nav.load(Ordering::SeqCst) {
+            if let Some(pw) = app_popup_nav.get_webview_window(&popup_label_for_close) {
+              #[cfg(target_os = "macos")]
+              platform::detach_macos_popup_navigation_delegate(&pw);
+              let _ = pw.close();
+            }
+            return false;
+          }
+          if nav_url.as_str() == "about:blank" || matches!(nav_url.scheme(), "https" | "http") {
+            if let Some(host_lbl) = nav_url.host_str() {
+              if let Some(pw) = app_popup_nav.get_webview_window(&popup_label_for_close) {
+                let _ = pw.set_title(&format!("内置隔离浏览器 · {host_lbl}"));
+              }
+            }
+            return true;
+          }
+          return false;
+        }
         if !alive_popup_nav.load(Ordering::SeqCst)
           || !Self::is_view_visible_for_popup(
             &active_vid_popup_nav,
@@ -2626,14 +2725,19 @@ impl SessionManager {
         Ok(popup_window) => {
           #[cfg(target_os = "macos")]
           platform::attach_macos_popup_navigation_delegate(&popup_window);
-          let mgr_slot = Arc::clone(&mgr_for_popup);
-          let app_slot = app_for_popup.clone();
-          let key_slot = key_for_popup.clone();
-          tauri::async_runtime::spawn(async move {
-            mgr_slot
-              .register_desktop_popup(&app_slot, key_slot, view_instance_id, popup_label_for_slot)
-              .await;
-          });
+          if let Some(unwrapped_url) = external_link_target_url {
+            let _ = popup_window.navigate(unwrapped_url);
+          }
+          if !is_ext_browser_popup {
+            let mgr_slot = Arc::clone(&mgr_for_popup);
+            let app_slot = app_for_popup.clone();
+            let key_slot = key_for_popup.clone();
+            tauri::async_runtime::spawn(async move {
+              mgr_slot
+                .register_desktop_popup(&app_slot, key_slot, view_instance_id, popup_label_for_slot)
+                .await;
+            });
+          }
           tauri::webview::NewWindowResponse::Create {
             window: popup_window,
           }
@@ -2894,8 +2998,10 @@ impl SessionManager {
   ) {
     let mgr = Arc::clone(self);
     tauri::async_runtime::spawn(async move {
-      for wait_ms in [2500_u64, 2000_u64, 2500_u64, 3000_u64, 4000_u64, 5000_u64] {
+      let mut elapsed_ms: u64 = 0;
+      for wait_ms in [350_u64, 450_u64, 600_u64, 700_u64, 800_u64, 1000_u64, 1200_u64, 1500_u64, 2000_u64] {
         tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
+        elapsed_ms = elapsed_ms.saturating_add(wait_ms);
         let probe_target = {
           let locked = mgr.inner.lock().await;
           let is_fg_waiting = locked.active_slot.as_ref().is_some_and(|s| {
@@ -2926,7 +3032,12 @@ impl SessionManager {
         let Some(wv) = app.get_webview(&wv_label) else {
           return;
         };
-        if Self::eval_paint_ready(&wv).await {
+        let ready = Self::eval_paint_ready(&wv).await;
+        // 超过 2.8 秒且顶层页面已切到目标 https 站点时，直接渐进展示真实网页，不再长时间卡在黑色加载蒙层
+        let early_reveal = !ready
+          && elapsed_ms >= 2800
+          && wv.url().ok().is_some_and(|u| u.scheme() == "https");
+        if ready || early_reveal {
           if !alive_flag.load(Ordering::SeqCst) {
             return;
           }
@@ -3504,7 +3615,7 @@ impl SessionManager {
           let _ = wv.eval("window.__maamReadySince = 0; window.__maamReadyFrames = 0;");
         }
       }
-      let max_fg_wait_ms: u64 = if reset_paint_state { 350 } else { 1000 };
+      let max_fg_wait_ms: u64 = if reset_paint_state { 250 } else { 450 };
       let mut fg_wait_started: Option<std::time::Instant> = None;
       for tick in 0..100 {
         #[cfg(windows)]
@@ -4218,6 +4329,7 @@ impl SessionManager {
       timezone: account.timezone.clone(),
       timezone_init_script,
       desktop_bridge_script,
+      open_links_in_app: self.open_links_in_app.load(Ordering::SeqCst),
       switch_seq: expected_seq,
       view_instance_id,
       is_cold_start,
@@ -5471,7 +5583,7 @@ impl SessionManager {
                 .await;
             });
           }
-          // Muse 网页端原生低频额度同步：仅对当前打开且可见的 Muse 账号，
+          // Muse 网页端原生低频额度与头像同步：仅对当前打开且可见的 Muse 账号，
           // 通过页面原生 window.fetch 同源请求每 60 分钟最多读取 1 次额度（零 fetch 篡改、零 TURBOPACK、零后台扫号）
           if key.provider_id.is_muse() && is_visible && !is_suspended {
             static LAST_MUSE_WEBVIEW_QUOTA_MS: std::sync::OnceLock<
@@ -5480,13 +5592,15 @@ impl SessionManager {
             const MUSE_QUOTA_OK_INTERVAL_MS: u64 = 60 * 60 * 1000;
             const MUSE_QUOTA_FAIL_COOLDOWN_MS: u64 = 5 * 60 * 1000;
             let now_ts = now_ms();
-            let missing_quota = {
+            let (missing_quota, missing_avatar) = {
               let locked = mgr.inner.lock().await;
-              locked.store.accounts.iter().any(|a| {
-                a.provider_id == key.provider_id
-                  && a.uuid == key.uuid
-                  && a.quota_detail.is_none()
-              })
+              locked
+                .store
+                .accounts
+                .iter()
+                .find(|a| a.provider_id == key.provider_id && a.uuid == key.uuid)
+                .map(|a| (a.quota_detail.is_none(), a.avatar_url.is_none()))
+                .unwrap_or((false, false))
             };
             let should_sync_quota = {
               let map = LAST_MUSE_WEBVIEW_QUOTA_MS
@@ -5496,7 +5610,7 @@ impl SessionManager {
                 None => true,
                 Some((last_ts, last_ok)) => {
                   let wait_ms = if last_ok {
-                    if missing_quota {
+                    if missing_quota || missing_avatar {
                       MUSE_QUOTA_FAIL_COOLDOWN_MS
                     } else {
                       MUSE_QUOTA_OK_INTERVAL_MS
@@ -5518,112 +5632,22 @@ impl SessionManager {
               let key_q = key.clone();
               let wv_label_q = wv_label.clone();
               tauri::async_runtime::spawn(async move {
-                let default_aid = crate::protocol_muse::DEFAULT_MUSE_SUB_ACTION_ID;
-                let start_js = format!(
-                  r#"(() => {{
-  try {{
-    const h = (location.hostname || '').toLowerCase();
-    if (h !== 'muse.ai' && !h.endsWith('.muse.ai')) return;
-    if (window.__senluoMuseSubBusy) return;
-    window.__senluoMuseSubBusy = true;
-    window.__senluoMuseSubTmp = null;
-    const defaultAid = {default_aid:?};
-    const postAction = async (aid) => {{
-      const r = await window.fetch('/', {{
-        method: 'POST',
-        credentials: 'include',
-        headers: {{
-          'Accept': 'text/x-component',
-          'Content-Type': 'text/plain;charset=UTF-8',
-          'Next-Action': aid
-        }},
-        body: '[{{"includeAgreement":true}}]'
-      }});
-      if (!r || !r.ok) return '';
-      return await r.text();
-    }};
-    (async () => {{
-      try {{
-        let txt = await postAction(defaultAid);
-        if (!txt || (!txt.includes('percentUsed') && !txt.includes('percent_used') && !txt.includes('quotaStatus') && !txt.includes('quota_status') && !txt.includes('usageRowLabel'))) {{
-          const scripts = Array.from(document.querySelectorAll('script[src*="/_next/static/"]')).slice(0, 12);
-          for (const sc of scripts) {{
-            if (!sc.src) continue;
-            try {{
-              const js = await window.fetch(sc.src, {{ cache: 'force-cache' }}).then((r) => r.text());
-              const m = js.match(/createServerReference\)\("([0-9a-f]{{32,64}})"[^)]*"fetchSubscriptionAction"\)/);
-              if (m && m[1] && m[1] !== defaultAid) {{
-                txt = await postAction(m[1]);
-                break;
-              }}
-            }} catch (_) {{}}
-          }}
-        }}
-        window.__senluoMuseSubTmp = {{ done: true, body: String(txt || '').slice(0, 48000) }};
-      }} catch (_) {{
-        window.__senluoMuseSubTmp = {{ done: true, body: '' }};
-      }} finally {{
-        window.__senluoMuseSubBusy = false;
-      }}
-    }})();
-  }} catch (_) {{}}
-}})()"#
-                );
-                if let Some(wv) = app_q.get_webview(&wv_label_q) {
-                  let _ = wv.eval(&start_js);
-                } else {
-                  return;
-                }
-                let read_js = r#"(() => {
-  try {
-    const r = window.__senluoMuseSubTmp;
-    if (!r || !r.done) return '{"done":false}';
-    delete window.__senluoMuseSubTmp;
-    return JSON.stringify(r);
-  } catch (_) {
-    return '{"done":true,"body":""}';
-  }
-})()"#;
-                let mut body_out: Option<String> = None;
-                for _ in 0..4 {
-                  tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
-                  let Some(wv) = app_q.get_webview(&wv_label_q) else {
-                    break;
-                  };
-                  if let Some(val) = Self::eval_json_callback(&wv, read_js).await {
-                    if val.get("done").and_then(|v| v.as_bool()).unwrap_or(false) {
-                      body_out = val.get("body").and_then(|v| v.as_str()).map(ToString::to_string);
-                      break;
-                    }
-                  }
-                }
-                if let Some(body) = body_out.filter(|b| !b.trim().is_empty()) {
-                  if let Some((qt, qp, qd)) =
-                    crate::protocol_muse::parse_muse_subscription_response(&body)
-                  {
+                if let Ok(updated) = mgr_q
+                  .sync_muse_webview_quota_and_avatar(
+                    &app_q,
+                    &key_q,
+                    &wv_label_q,
+                    missing_avatar,
+                    "auto60m",
+                  )
+                  .await
+                {
+                  if updated {
                     if let Ok(mut guard) = LAST_MUSE_WEBVIEW_QUOTA_MS
                       .get_or_init(|| std::sync::Mutex::new(HashMap::new()))
                       .lock()
                     {
                       guard.insert(key_q.uuid.clone(), (now_ms(), true));
-                    }
-                    let snap_opt = {
-                      let mut locked = mgr_q.inner.lock().await;
-                      Self::apply_detected_metadata_locked(
-                        &mut locked,
-                        &key_q,
-                        0,
-                        None,
-                        None,
-                        None,
-                        qt,
-                        qp,
-                        Some(qd),
-                      )
-                      .0
-                    };
-                    if let Some(snap) = snap_opt {
-                      mgr_q.emit_snapshot(&app_q, &snap);
                     }
                   }
                 }
@@ -6279,6 +6303,7 @@ impl SessionManager {
     if let Some(detail) = quota_detail_opt {
       if target.quota_detail.as_ref() != Some(&detail) {
         target.quota_detail = Some(detail);
+        target.quota_updated_at_ms = Some(now_ms());
         changed = true;
       }
     }
@@ -6295,6 +6320,9 @@ impl SessionManager {
         if should_overwrite {
           target.quota_text = Some(cleaned_qt.to_string());
           target.quota_percent = quota_pct_opt;
+          if !is_placeholder {
+            target.quota_updated_at_ms = Some(now_ms());
+          }
           changed = true;
         }
       }
@@ -6561,8 +6589,8 @@ impl SessionManager {
           }
         });
       }
+      self.mark_store_dirty();
       if should_push_auth {
-        self.mark_store_dirty();
         self.schedule_auth_cloud_push(app);
       }
       self.emit_snapshot(app, &snap);
@@ -6570,5 +6598,451 @@ impl SessionManager {
     }
 
     (became_authenticated, needs_cookie_check)
+  }
+
+  fn build_muse_webview_quota_avatar_start_js(
+    default_aid: &str,
+    capture_avatar: bool,
+  ) -> String {
+    let cap_av = if capture_avatar { "true" } else { "false" };
+    format!(
+      r#"(() => {{
+  try {{
+    const h = (location.hostname || '').toLowerCase();
+    if (h !== 'muse.ai' && !h.endsWith('.muse.ai')) {{
+      window.__senluoMuseSubTmp = {{ done: true, body: '', status: 0, aid: '', avatar: '', reason: 'wrong_host:' + h }};
+      return;
+    }}
+    if (window.__senluoMuseSubBusy) return;
+    window.__senluoMuseSubBusy = true;
+    window.__senluoMuseSubTmp = null;
+    const defaultAid = {default_aid:?};
+    const wantAvatar = {cap_av};
+    const captureAvatarNow = () => {{
+      if (!wantAvatar) return '';
+      try {{
+        const bad = /(?:favicon|logo|icon|default[-_]?avatar|placeholder|blank|spinner|loader)/i;
+        const sels = [
+          '[data-hatch-media-owner="avatar-layer"]',
+          '[data-hatch-avatar-host]:not([data-hatch-avatar-host-hidden="true"]) video',
+          '[data-hatch-avatar-host]:not([data-hatch-avatar-host-hidden="true"]) img',
+          '[data-hatch-avatar-host] video',
+          '[data-hatch-avatar-host] img',
+          '[data-avatar-parity-side] img',
+          'button[aria-label*="Profile" i] img',
+          'button[aria-label*="Account" i] img',
+          'header [class*="avatar" i] img',
+          '[class*="avatar" i] img'
+        ];
+        for (const sel of sels) {{
+          const list = document.querySelectorAll(sel);
+          for (const el of list) {{
+            if (el.closest && el.closest('.landing-rebus-avatar-slot')) continue;
+            if (el.tagName === 'IMG' && el.complete && el.naturalWidth >= 24 && el.naturalHeight >= 24) {{
+              const u = (el.currentSrc || el.src || '').trim();
+              if (u && /^https:\/\//i.test(u) && u.length < 2000 && !bad.test(u)) return u;
+            }}
+            if (el.tagName === 'VIDEO') {{
+              const poster = (el.poster || '').trim();
+              if (poster && /^https:\/\//i.test(poster) && poster.length < 2000 && !bad.test(poster)) return poster;
+              if (el.readyState >= 2 && el.videoWidth >= 24 && el.videoHeight >= 24) {{
+                try {{
+                  const size = 128;
+                  const c = document.createElement('canvas');
+                  c.width = size;
+                  c.height = size;
+                  const ctx = c.getContext('2d');
+                  const sw = el.videoWidth, sh = el.videoHeight;
+                  const side = Math.min(sw, sh);
+                  const sx = Math.floor((sw - side) / 2);
+                  const sy = Math.floor((sh - side) / 2);
+                  ctx.drawImage(el, sx, sy, side, side, 0, 0, size, size);
+                  let d = c.toDataURL('image/webp', 0.88);
+                  if (!d || d.length < 400) d = c.toDataURL('image/png');
+                  if (d && d.startsWith('data:image/') && d.length >= 400 && d.length < 180000) return d;
+                }} catch (_) {{}}
+              }}
+            }}
+          }}
+        }}
+      }} catch (_) {{}}
+      return '';
+    }};
+    const hasQuotaFields = (t) => !!t && (
+      t.includes('percentUsed') || t.includes('percent_used') ||
+      t.includes('quotaStatus') || t.includes('quota_status') ||
+      t.includes('usageRowLabel') || t.includes('usage_row_label') ||
+      t.includes('topupBalance') || t.includes('topup_balance')
+    );
+    const extractActionId = (js) => {{
+      const idx = js.indexOf('fetchSubscriptionAction');
+      if (idx < 0) return '';
+      const slice = js.slice(Math.max(0, idx - 260), idx);
+      const refIdx = slice.lastIndexOf('createServerReference');
+      const seg = refIdx >= 0 ? slice.slice(refIdx) : slice;
+      const parts = seg.split('"');
+      for (let i = parts.length - 1; i >= 0; i--) {{
+        if (/^[0-9a-f]{{32,64}}$/i.test(parts[i])) return parts[i];
+      }}
+      return '';
+    }};
+    const postAction = async (aid) => {{
+      const r = await window.fetch('/', {{
+        method: 'POST',
+        credentials: 'include',
+        headers: {{
+          'Accept': 'text/x-component',
+          'Content-Type': 'text/plain;charset=UTF-8',
+          'Next-Action': aid
+        }},
+        body: '[{{"includeAgreement":true}}]'
+      }});
+      const st = r ? r.status : 0;
+      const text = r && r.ok ? await r.text() : '';
+      return {{ status: st, text }};
+    }};
+    (async () => {{
+      let usedAid = defaultAid;
+      let lastStatus = 0;
+      let txt = '';
+      try {{
+        const first = await postAction(defaultAid);
+        lastStatus = first.status;
+        txt = first.text;
+        if (!hasQuotaFields(txt)) {{
+          const urlSet = new Set();
+          document.querySelectorAll('script[src*="/_next/static/"]').forEach((sc) => {{ if (sc.src) urlSet.add(sc.src); }});
+          try {{
+            performance.getEntriesByType('resource').forEach((r) => {{
+              if (r && r.name && r.name.includes('/_next/static/') && r.name.endsWith('.js')) urlSet.add(r.name);
+            }});
+          }} catch (_) {{}}
+          const urls = Array.from(urlSet).slice(0, 60);
+          for (const src of urls) {{
+            try {{
+              const js = await window.fetch(src, {{ cache: 'force-cache' }}).then((r) => r.ok ? r.text() : '');
+              const foundId = extractActionId(js);
+              if (foundId && foundId !== defaultAid) {{
+                usedAid = foundId;
+                const retry = await postAction(foundId);
+                lastStatus = retry.status;
+                txt = retry.text;
+                break;
+              }}
+            }} catch (_) {{}}
+          }}
+        }}
+        const av = captureAvatarNow();
+        window.__senluoMuseSubTmp = {{
+          done: true,
+          status: lastStatus,
+          aid: usedAid,
+          body: String(txt || '').slice(0, 48000),
+          avatar: av,
+          reason: hasQuotaFields(txt) ? 'ok' : 'no_quota_fields'
+        }};
+      }} catch (e) {{
+        window.__senluoMuseSubTmp = {{
+          done: true,
+          status: lastStatus,
+          aid: usedAid,
+          body: '',
+          avatar: captureAvatarNow(),
+          reason: 'err:' + String((e && e.message) || e || '').slice(0, 80)
+        }};
+      }} finally {{
+        window.__senluoMuseSubBusy = false;
+      }}
+    }})();
+  }} catch (_) {{}}
+}})()"#
+    )
+  }
+
+  fn parse_muse_webview_quota_avatar_result(
+    &self,
+    val: &serde_json::Value,
+    key: &AccountKey,
+    source: &str,
+  ) -> (Option<String>, Option<String>, Option<u8>, Option<QuotaDetail>) {
+    let status = val.get("status").and_then(|v| v.as_u64()).unwrap_or(0);
+    let aid = val.get("aid").and_then(|v| v.as_str()).unwrap_or("");
+    let reason = val.get("reason").and_then(|v| v.as_str()).unwrap_or("");
+    let body = val.get("body").and_then(|v| v.as_str()).unwrap_or("");
+    let avatar = val
+      .get("avatar")
+      .and_then(|v| v.as_str())
+      .map(str::trim)
+      .filter(|s| !s.is_empty())
+      .map(ToString::to_string);
+    let parsed = if !body.trim().is_empty() {
+      crate::protocol_muse::parse_muse_subscription_response(body)
+    } else {
+      None
+    };
+    if parsed.is_some() && !aid.is_empty() {
+      crate::protocol_muse::set_muse_sub_action_id(aid.to_string());
+    }
+    let aid_prefix: String = aid.chars().take(10).collect();
+    let short_id = &key.uuid[..8.min(key.uuid.len())];
+    crate::observability::log_event(
+      if parsed.is_some() || avatar.is_some() {
+        "INFO"
+      } else {
+        "WARN"
+      },
+      "muse.quota",
+      &format!(
+        "src={source} id={short_id} http={status} aid={aid_prefix} body_len={} parsed={} avatar={} reason={reason}",
+        body.len(),
+        parsed.is_some(),
+        avatar.is_some()
+      ),
+    );
+    match parsed {
+      Some((qt, qp, qd)) => (avatar, qt, qp, Some(qd)),
+      None => (avatar, None, None, None),
+    }
+  }
+
+  #[cfg(desktop)]
+  async fn sync_muse_webview_quota_and_avatar(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    key: &AccountKey,
+    wv_label: &str,
+    capture_avatar: bool,
+    source: &str,
+  ) -> Result<bool, String> {
+    let default_aid = crate::protocol_muse::current_muse_sub_action_id();
+    let start_js = Self::build_muse_webview_quota_avatar_start_js(&default_aid, capture_avatar);
+    let Some(wv) = app.get_webview(wv_label) else {
+      return Err("账号页面尚未加载，请先打开该账号界面".to_string());
+    };
+    let _ = wv.eval(&start_js);
+    let read_js = r#"(() => {
+  try {
+    const r = window.__senluoMuseSubTmp;
+    if (!r || !r.done) return '{"done":false}';
+    delete window.__senluoMuseSubTmp;
+    return JSON.stringify(r);
+  } catch (_) {
+    return '{"done":true,"body":"","avatar":"","reason":"read_err"}';
+  }
+})()"#;
+    let mut final_val: Option<serde_json::Value> = None;
+    for _ in 0..8 {
+      tokio::time::sleep(std::time::Duration::from_millis(900)).await;
+      let Some(wv) = app.get_webview(wv_label) else {
+        break;
+      };
+      if let Some(val) = Self::eval_json_callback(&wv, read_js).await {
+        if val.get("done").and_then(|v| v.as_bool()).unwrap_or(false) {
+          final_val = Some(val);
+          break;
+        }
+      }
+    }
+    let Some(val) = final_val else {
+      return Ok(false);
+    };
+    let (avatar_opt, qt_opt, qp_opt, qd_opt) =
+      self.parse_muse_webview_quota_avatar_result(&val, key, source);
+    if avatar_opt.is_none() && qd_opt.is_none() && qt_opt.is_none() {
+      return Ok(false);
+    }
+    let snap_opt = {
+      let mut locked = self.inner.lock().await;
+      Self::apply_detected_metadata_locked(
+        &mut locked,
+        key,
+        0,
+        None,
+        None,
+        avatar_opt,
+        qt_opt,
+        qp_opt,
+        qd_opt,
+      )
+      .0
+    };
+    if let Some(snap) = snap_opt {
+      self.mark_store_dirty();
+      self.emit_snapshot(app, &snap);
+      Ok(true)
+    } else {
+      Ok(true)
+    }
+  }
+
+  pub async fn refresh_account_quota_now(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    raw_provider: &str,
+    raw_uuid: &str,
+  ) -> Result<ManagerSnapshot, String> {
+    let provider_id = ProviderId::parse(raw_provider).ok_or_else(|| "无效的服务标识".to_string())?;
+    let uuid = normalize_uuid(raw_uuid).ok_or_else(|| "无效的账号 UUID".to_string())?;
+    let key = AccountKey {
+      provider_id: provider_id.clone(),
+      uuid: uuid.clone(),
+    };
+
+    #[cfg(desktop)]
+    {
+      let target_wv = {
+        let locked = self.inner.lock().await;
+        if !locked
+          .store
+          .accounts
+          .iter()
+          .any(|a| a.provider_id == provider_id && a.uuid == uuid)
+        {
+          return Err("未找到该账号".to_string());
+        }
+        locked.warm_pool.get(&key).and_then(|entry| {
+          if entry.alive_flag.load(Ordering::SeqCst) && !entry.suspended.load(Ordering::SeqCst) {
+            Some(entry.webview_label.clone())
+          } else {
+            None
+          }
+        })
+      };
+      let Some(wv_label) = target_wv else {
+        return Err("请先点击进入该账号对话界面，再点「刷新额度与头像」".to_string());
+      };
+      if provider_id.is_muse() {
+        let ok = self
+          .sync_muse_webview_quota_and_avatar(app, &key, &wv_label, true, "manual")
+          .await?;
+        let mut locked = self.inner.lock().await;
+        locked.notice = Some(if ok {
+          "已刷新当前账号额度与头像，并将在 2 秒内同步至云端".to_string()
+        } else {
+          "未读取到额度数据，请确认账号已登录且页面加载完成后重试".to_string()
+        });
+        let snap = Self::snapshot_from_locked(&locked);
+        drop(locked);
+        self.emit_snapshot(app, &snap);
+        return Ok(snap);
+      }
+      if let Some(wv) = app.get_webview(&wv_label) {
+        if let Some(probe) = Self::eval_identity_probe(&wv).await {
+          let _ = self
+            .apply_detected_metadata(
+              app,
+              key.clone(),
+              0,
+              (!probe.email.is_empty()).then_some(probe.email),
+              (!probe.display_name.is_empty()).then_some(probe.display_name),
+              (!probe.avatar.is_empty()).then_some(probe.avatar),
+              (!probe.quota_text.is_empty()).then_some(probe.quota_text),
+              probe.quota_pct,
+              probe.quota_detail,
+            )
+            .await;
+        }
+      }
+      let mut locked = self.inner.lock().await;
+      locked.notice = Some("已尝试刷新当前账号信息".to_string());
+      let snap = Self::snapshot_from_locked(&locked);
+      drop(locked);
+      self.emit_snapshot(app, &snap);
+      return Ok(snap);
+    }
+
+    #[cfg(target_os = "android")]
+    {
+      if provider_id.is_muse() {
+        let default_aid = crate::protocol_muse::current_muse_sub_action_id();
+        let start_js = Self::build_muse_webview_quota_avatar_start_js(&default_aid, true);
+        let start_res = crate::platform::mobile::eval_background_webview_js(
+          app,
+          provider_id.as_str(),
+          &uuid,
+          &start_js,
+        )
+        .await;
+        if start_res.is_err() {
+          return Err("请先点开该账号的对话界面，再点击「刷新额度与头像」".to_string());
+        }
+        let read_js = r#"(() => {
+  try {
+    const r = window.__senluoMuseSubTmp;
+    if (!r || !r.done) return '{"done":false}';
+    delete window.__senluoMuseSubTmp;
+    return JSON.stringify(r);
+  } catch (_) {
+    return '{"done":true,"body":"","avatar":"","reason":"read_err"}';
+  }
+})()"#;
+        let mut final_val: Option<serde_json::Value> = None;
+        for _ in 0..8 {
+          tokio::time::sleep(std::time::Duration::from_millis(900)).await;
+          if let Ok(resp) = crate::platform::mobile::eval_background_webview_js(
+            app,
+            provider_id.as_str(),
+            &uuid,
+            read_js,
+          )
+          .await
+          {
+            if let Some(raw) = resp.result {
+              if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                if val.get("done").and_then(|v| v.as_bool()).unwrap_or(false) {
+                  final_val = Some(val);
+                  break;
+                }
+              }
+            }
+          }
+        }
+        let mut ok = false;
+        if let Some(val) = final_val {
+          let (avatar_opt, qt_opt, qp_opt, qd_opt) =
+            self.parse_muse_webview_quota_avatar_result(&val, &key, "android_manual");
+          if avatar_opt.is_some() || qd_opt.is_some() || qt_opt.is_some() {
+            let snap_opt = {
+              let mut locked = self.inner.lock().await;
+              Self::apply_detected_metadata_locked(
+                &mut locked,
+                &key,
+                0,
+                None,
+                None,
+                avatar_opt,
+                qt_opt,
+                qp_opt,
+                qd_opt,
+              )
+              .0
+            };
+            if let Some(snap) = snap_opt {
+              self.mark_store_dirty();
+              self.emit_snapshot(app, &snap);
+            }
+            ok = true;
+          }
+        }
+        let mut locked = self.inner.lock().await;
+        locked.notice = Some(if ok {
+          "已刷新当前账号额度与头像，并将在 2 秒内同步至云端".to_string()
+        } else {
+          "未读取到额度数据，请确认账号已登录且页面加载完成后重试".to_string()
+        });
+        let snap = Self::snapshot_from_locked(&locked);
+        drop(locked);
+        self.emit_snapshot(app, &snap);
+        return Ok(snap);
+      }
+      let snap = self.get_snapshot().await;
+      return Ok(snap);
+    }
+
+    #[cfg(not(any(desktop, target_os = "android")))]
+    {
+      let _ = (app, key);
+      Ok(self.get_snapshot().await)
+    }
   }
 }
