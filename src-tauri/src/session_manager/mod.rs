@@ -4053,7 +4053,28 @@ impl SessionManager {
           continue;
         }
         let _ = wv.hide();
-        let ok = platform::try_suspend_windows_webview(&wv).await;
+        tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+        let mut ok = platform::try_suspend_windows_webview(&wv).await;
+        if !ok {
+          tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+          let still_idle = {
+            let locked = mgr.inner.lock().await;
+            locked.warm_pool.get(&key).is_some_and(|entry| {
+              entry.view_instance_id == vid
+                && !entry.suspended.load(Ordering::SeqCst)
+                && entry.popup_label.is_none()
+                && locked.active_slot.as_ref().map(|s| &s.account_key) != Some(&key)
+                && !locked.desktop_extra_webviews.iter().any(|(ek, ..)| ek == &key)
+                && locked.in_flight_group_members.get(&key).copied().unwrap_or(0) == 0
+            })
+          };
+          if still_idle {
+            let _ = wv.hide();
+            ok = platform::try_suspend_windows_webview(&wv).await;
+          } else {
+            continue;
+          }
+        }
         let mut locked = mgr.inner.lock().await;
         let switched_back = !locked.warm_pool.get(&key).is_some_and(|entry| {
           entry.view_instance_id == vid
@@ -4071,8 +4092,18 @@ impl SessionManager {
         if ok {
           // 冻结成功：保留在内存热池中（零 JS 定时器/零后台请求，切回时 <50ms 免重载秒开）
           suspended_flag.store(true, Ordering::SeqCst);
+          crate::observability::log_event(
+            "INFO",
+            "webview.freeze",
+            &format!("provider={} id={} suspended=true", key.provider_id.as_str(), &key.uuid[..8.min(key.uuid.len())]),
+          );
         } else if let Some(entry) = locked.warm_pool.remove(&key) {
           // 若页面因媒体/WebRTC 无法挂起，自动兜底释放，绝不留两个活跃同 IP 页面并发
+          crate::observability::log_event(
+            "INFO",
+            "webview.freeze",
+            &format!("provider={} id={} suspended=false fallback=close", key.provider_id.as_str(), &key.uuid[..8.min(key.uuid.len())]),
+          );
           Self::close_warm_entry(&app, entry);
         }
       }

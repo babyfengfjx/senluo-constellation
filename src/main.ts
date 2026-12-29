@@ -3311,7 +3311,7 @@ let mobileGroupToolsOpen = false;
 const MOBILE_COLLAPSED_GROUPS_KEY = "maam.mobile.collapsedGroups";
 const DESKTOP_COLLAPSED_GROUPS_KEY = "maam.desktop.collapsedGroups";
 const DESKTOP_PINNED_IDS_KEY = "maam.desktop.pinnedIds";
-const DESKTOP_CHAT_SORT_MODE_KEY = "maam.desktop.chatSortMode";
+const DESKTOP_CHAT_SORT_MODE_KEY = "maam.desktop.chatSortMode.v2";
 const DESKTOP_CHAT_ORDER_KEY = "maam.desktop.chatOrder";
 const CHAT_LAST_TOUCH_MS_KEY = "maam.chat.lastTouchMs";
 const DESKTOP_SIDEBAR_LAYOUT_KEY = "maam_desktop_sidebar_layout_v1";
@@ -4123,9 +4123,9 @@ let groupStoppingId = "";
 type DesktopChatSortMode = "manual" | "recent";
 function loadDesktopChatSortMode(): DesktopChatSortMode {
   try {
-    return localStorage.getItem(DESKTOP_CHAT_SORT_MODE_KEY) === "manual" ? "manual" : "recent";
+    return localStorage.getItem(DESKTOP_CHAT_SORT_MODE_KEY) === "recent" ? "recent" : "manual";
   } catch {
-    return "recent";
+    return "manual";
   }
 }
 function saveDesktopChatSortMode(mode: DesktopChatSortMode): void {
@@ -4904,7 +4904,8 @@ function buildSidebarQuotaSummary(
           : null;
       return {
         tone: "extra",
-        barPct: extraPct ?? 100,
+        // 主套餐基础额度已 100% 用尽进入额外额度：侧边栏进度条固定显示 100% 红色满条，一眼辨识主额度已用完
+        barPct: 100,
         wideText: shortExtra,
         narrowText: extraPct !== null ? t("额外 {0}%", extraPct) : t("用额外"),
         resetText: formatCompactSidebarReset(d.extraSubtext ?? d.planSubtext ?? null),

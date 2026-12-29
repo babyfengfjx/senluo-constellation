@@ -5471,6 +5471,165 @@ impl SessionManager {
                 .await;
             });
           }
+          // Muse 网页端原生低频额度同步：仅对当前打开且可见的 Muse 账号，
+          // 通过页面原生 window.fetch 同源请求每 60 分钟最多读取 1 次额度（零 fetch 篡改、零 TURBOPACK、零后台扫号）
+          if key.provider_id.is_muse() && is_visible && !is_suspended {
+            static LAST_MUSE_WEBVIEW_QUOTA_MS: std::sync::OnceLock<
+              std::sync::Mutex<HashMap<String, (u64, bool)>>,
+            > = std::sync::OnceLock::new();
+            const MUSE_QUOTA_OK_INTERVAL_MS: u64 = 60 * 60 * 1000;
+            const MUSE_QUOTA_FAIL_COOLDOWN_MS: u64 = 5 * 60 * 1000;
+            let now_ts = now_ms();
+            let missing_quota = {
+              let locked = mgr.inner.lock().await;
+              locked.store.accounts.iter().any(|a| {
+                a.provider_id == key.provider_id
+                  && a.uuid == key.uuid
+                  && a.quota_detail.is_none()
+              })
+            };
+            let should_sync_quota = {
+              let map = LAST_MUSE_WEBVIEW_QUOTA_MS
+                .get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+              let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+              let due = match guard.get(&key.uuid).copied() {
+                None => true,
+                Some((last_ts, last_ok)) => {
+                  let wait_ms = if last_ok {
+                    if missing_quota {
+                      MUSE_QUOTA_FAIL_COOLDOWN_MS
+                    } else {
+                      MUSE_QUOTA_OK_INTERVAL_MS
+                    }
+                  } else {
+                    MUSE_QUOTA_FAIL_COOLDOWN_MS
+                  };
+                  now_ts.saturating_sub(last_ts) >= wait_ms
+                }
+              };
+              if due {
+                guard.insert(key.uuid.clone(), (now_ts, false));
+              }
+              due
+            };
+            if should_sync_quota {
+              let mgr_q = Arc::clone(&mgr);
+              let app_q = app.clone();
+              let key_q = key.clone();
+              let wv_label_q = wv_label.clone();
+              tauri::async_runtime::spawn(async move {
+                let default_aid = crate::protocol_muse::DEFAULT_MUSE_SUB_ACTION_ID;
+                let start_js = format!(
+                  r#"(() => {{
+  try {{
+    const h = (location.hostname || '').toLowerCase();
+    if (h !== 'muse.ai' && !h.endsWith('.muse.ai')) return;
+    if (window.__senluoMuseSubBusy) return;
+    window.__senluoMuseSubBusy = true;
+    window.__senluoMuseSubTmp = null;
+    const defaultAid = {default_aid:?};
+    const postAction = async (aid) => {{
+      const r = await window.fetch('/', {{
+        method: 'POST',
+        credentials: 'include',
+        headers: {{
+          'Accept': 'text/x-component',
+          'Content-Type': 'text/plain;charset=UTF-8',
+          'Next-Action': aid
+        }},
+        body: '[{{"includeAgreement":true}}]'
+      }});
+      if (!r || !r.ok) return '';
+      return await r.text();
+    }};
+    (async () => {{
+      try {{
+        let txt = await postAction(defaultAid);
+        if (!txt || (!txt.includes('percentUsed') && !txt.includes('percent_used') && !txt.includes('quotaStatus') && !txt.includes('quota_status') && !txt.includes('usageRowLabel'))) {{
+          const scripts = Array.from(document.querySelectorAll('script[src*="/_next/static/"]')).slice(0, 12);
+          for (const sc of scripts) {{
+            if (!sc.src) continue;
+            try {{
+              const js = await window.fetch(sc.src, {{ cache: 'force-cache' }}).then((r) => r.text());
+              const m = js.match(/createServerReference\)\("([0-9a-f]{{32,64}})"[^)]*"fetchSubscriptionAction"\)/);
+              if (m && m[1] && m[1] !== defaultAid) {{
+                txt = await postAction(m[1]);
+                break;
+              }}
+            }} catch (_) {{}}
+          }}
+        }}
+        window.__senluoMuseSubTmp = {{ done: true, body: String(txt || '').slice(0, 48000) }};
+      }} catch (_) {{
+        window.__senluoMuseSubTmp = {{ done: true, body: '' }};
+      }} finally {{
+        window.__senluoMuseSubBusy = false;
+      }}
+    }})();
+  }} catch (_) {{}}
+}})()"#
+                );
+                if let Some(wv) = app_q.get_webview(&wv_label_q) {
+                  let _ = wv.eval(&start_js);
+                } else {
+                  return;
+                }
+                let read_js = r#"(() => {
+  try {
+    const r = window.__senluoMuseSubTmp;
+    if (!r || !r.done) return '{"done":false}';
+    delete window.__senluoMuseSubTmp;
+    return JSON.stringify(r);
+  } catch (_) {
+    return '{"done":true,"body":""}';
+  }
+})()"#;
+                let mut body_out: Option<String> = None;
+                for _ in 0..4 {
+                  tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+                  let Some(wv) = app_q.get_webview(&wv_label_q) else {
+                    break;
+                  };
+                  if let Some(val) = Self::eval_json_callback(&wv, read_js).await {
+                    if val.get("done").and_then(|v| v.as_bool()).unwrap_or(false) {
+                      body_out = val.get("body").and_then(|v| v.as_str()).map(ToString::to_string);
+                      break;
+                    }
+                  }
+                }
+                if let Some(body) = body_out.filter(|b| !b.trim().is_empty()) {
+                  if let Some((qt, qp, qd)) =
+                    crate::protocol_muse::parse_muse_subscription_response(&body)
+                  {
+                    if let Ok(mut guard) = LAST_MUSE_WEBVIEW_QUOTA_MS
+                      .get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+                      .lock()
+                    {
+                      guard.insert(key_q.uuid.clone(), (now_ms(), true));
+                    }
+                    let snap_opt = {
+                      let mut locked = mgr_q.inner.lock().await;
+                      Self::apply_detected_metadata_locked(
+                        &mut locked,
+                        &key_q,
+                        0,
+                        None,
+                        None,
+                        None,
+                        qt,
+                        qp,
+                        Some(qd),
+                      )
+                      .0
+                    };
+                    if let Some(snap) = snap_opt {
+                      mgr_q.emit_snapshot(&app_q, &snap);
+                    }
+                  }
+                }
+              });
+            }
+          }
           next_delay_ms = Some(if tick_count < 6 {
             950
           } else if !is_visible {

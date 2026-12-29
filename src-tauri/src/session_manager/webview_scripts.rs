@@ -3031,6 +3031,14 @@ pub(super) const IDENTITY_PROBE_JS: &str = r#"(() => {
           return dataUrl;
         }
       } catch (_) {}
+      // 跨域图片无法 Canvas 导出时，直接回退使用图片 HTTPS 源或视频 poster（纯 DOM 读取，零额外请求）
+      const fallbackImgUrl = (target.tagName === 'VIDEO' ? (target.poster || '') : (target.currentSrc || target.src || '')).trim();
+      if (fallbackImgUrl && /^https:\/\//i.test(fallbackImgUrl) && !isPlaceholderAvatarSrc(fallbackImgUrl, target.alt || '')) {
+        window.__maamAvatarKey = srcKey || ('url:' + fallbackImgUrl);
+        window.__maamAvatarData = fallbackImgUrl;
+        window.__maamAvatarCheckedAt = avatarNow;
+        return fallbackImgUrl;
+      }
       return window.__maamApiAvatar || window.__maamAvatarData || '';
     };
 

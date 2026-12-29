@@ -1105,15 +1105,15 @@ body,
   width: 0%;
   height: 100%;
   border-radius: 999px;
-  background: var(--primary);
+  background: #ef4444;
 }
 
 .mini-quota-fill.low {
-  background: #f59e0b;
+  background: #ef4444;
 }
 
 .mini-quota-fill.empty {
-  background: var(--danger);
+  background: #dc2626;
 }
 
 .quota-compact-main {
@@ -1245,7 +1245,7 @@ body,
   width: 0%;
   height: 100%;
   border-radius: 999px;
-  background: var(--primary);
+  background: #ef4444;
   transition: width 0.25s ease;
 }
 
@@ -1254,15 +1254,15 @@ body,
 }
 
 .quota-bar-fill.extra {
-  background: #8b5cf6;
+  background: #ef4444;
 }
 
 .quota-bar-fill.low {
-  background: #f59e0b;
+  background: #ef4444;
 }
 
 .quota-bar-fill.critical {
-  background: var(--danger);
+  background: #dc2626;
 }
 
 .row-ops {
@@ -9534,7 +9534,7 @@ button.group-round-chip {
   width: 38px;
   height: 4px;
   border-radius: 999px;
-  background: rgba(148, 163, 184, 0.24);
+  background: rgba(34, 197, 94, 0.28);
   overflow: hidden;
   flex-shrink: 0;
 }
@@ -9544,19 +9544,19 @@ button.group-round-chip {
   width: 0%;
   height: 100%;
   border-radius: 999px;
-  background: #07c160;
+  background: #ef4444;
 }
 
 .wx-quota-bar.low > i {
-  background: #f59e0b;
+  background: #ef4444;
 }
 
 .wx-quota-bar.extra > i {
-  background: #6366f1;
+  background: #ef4444;
 }
 
 .wx-quota-bar.limited > i {
-  background: #fa5151;
+  background: #dc2626;
 }
 
 .wx-quota-text {

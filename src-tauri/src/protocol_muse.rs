@@ -20,7 +20,7 @@ use uuid::Uuid;
 
 const MUSE_ORIGIN: &str = "https://muse.ai";
 const DEFAULT_MUSE_NOISE_WS: &str = "wss://hatch.metaaivm.com/v1/noise";
-const DEFAULT_MUSE_SUB_ACTION_ID: &str = "40e0249eeae158685b6a8d0c3b203f53dd4f2c7d63";
+pub(crate) const DEFAULT_MUSE_SUB_ACTION_ID: &str = "40e0249eeae158685b6a8d0c3b203f53dd4f2c7d63";
 const NOISE_PATTERN: &str = "Noise_XX_25519_AESGCM_SHA256";
 const MAX_NOISE_CHUNK: usize = 60_000;
 const MUSE_FS_CHUNK_BYTES: usize = 262_144;
@@ -563,7 +563,7 @@ fn find_muse_sub_in_value(val: &Value, depth: u8) -> Option<(Option<String>, Opt
   None
 }
 
-fn parse_muse_subscription_response(body: &str) -> Option<(Option<String>, Option<u8>, QuotaDetail)> {
+pub(crate) fn parse_muse_subscription_response(body: &str) -> Option<(Option<String>, Option<u8>, QuotaDetail)> {
   for line in body.lines() {
     let trimmed = line.trim();
     let Some(start) = trimmed.find(['{', '[']) else {

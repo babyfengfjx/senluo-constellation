@@ -6162,10 +6162,7 @@ pub async fn try_suspend_windows_webview(webview: &tauri::Webview) -> bool {
     let controller = pwv.controller();
     let mut visible = BOOL::default();
     if controller.IsVisible(&mut visible).is_ok() && visible.as_bool() {
-      if let Some(sender) = tx_outer.lock().unwrap_or_else(|e| e.into_inner()).take() {
-        let _ = sender.send(false);
-      }
-      return;
+      let _ = controller.SetIsVisible(false);
     }
     let core3 = match controller.CoreWebView2().and_then(|c| c.cast::<ICoreWebView2_3>()) {
       Ok(c) => c,
