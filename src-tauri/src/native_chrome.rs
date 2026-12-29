@@ -3,6 +3,8 @@ use serde::Serialize;
 #[cfg(windows)]
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
+use std::sync::Arc;
 use std::sync::Mutex;
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -23,6 +25,18 @@ pub struct DockRect {
   pub y: i32,
   pub width: i32,
   pub height: i32,
+  pub no_left_pad: bool,
+  pub immersive: bool,
+  pub immersive_drawer_open: bool,
+}
+
+#[cfg(windows)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct PersistedChromeHandle {
+  pid: u32,
+  hwnd: isize,
+  #[serde(default)]
+  proxy_signature: String,
 }
 
 #[cfg(windows)]
@@ -40,7 +54,7 @@ struct HostedChromeEntry {
 #[derive(Default)]
 pub struct NativeChromeManager {
   #[cfg(windows)]
-  state: Mutex<NativeChromeInner>,
+  state: Arc<Mutex<NativeChromeInner>>,
   #[cfg(not(windows))]
   _unused: Mutex<()>,
 }
@@ -51,6 +65,12 @@ struct NativeChromeInner {
   entries: HashMap<AccountKey, HostedChromeEntry>,
   active_key: Option<AccountKey>,
   last_error: Option<(AccountKey, String)>,
+  last_main_hwnd: isize,
+  last_dock_rect: Option<DockRect>,
+  last_modal_active: bool,
+  last_main_hidden: bool,
+  was_immersive: bool,
+  fullscreen_tucked_hwnd: Option<isize>,
 }
 
 impl NativeChromeManager {
@@ -142,6 +162,261 @@ impl NativeChromeManager {
     {
       let _ = active_account;
       NativeChromeRuntimeInfo::default()
+    }
+  }
+
+  #[cfg(windows)]
+  fn handle_file_path(app_data_dir: &Path, uuid: &str) -> PathBuf {
+    app_data_dir
+      .join("chrome-profiles")
+      .join(uuid)
+      .join(".senluo-chrome.json")
+  }
+
+  #[cfg(windows)]
+  fn save_persisted_handle(
+    app_data_dir: &Path,
+    uuid: &str,
+    pid: u32,
+    hwnd: isize,
+    proxy_signature: &str,
+  ) {
+    let path = Self::handle_file_path(app_data_dir, uuid);
+    let data = PersistedChromeHandle {
+      pid,
+      hwnd,
+      proxy_signature: proxy_signature.to_string(),
+    };
+    if let Ok(raw) = serde_json::to_string(&data) {
+      let _ = std::fs::write(path, raw);
+    }
+  }
+
+  #[cfg(windows)]
+  fn load_live_persisted_handle(app_data_dir: &Path, uuid: &str) -> Option<PersistedChromeHandle> {
+    let path = Self::handle_file_path(app_data_dir, uuid);
+    let raw = std::fs::read_to_string(path).ok()?;
+    let saved: PersistedChromeHandle = serde_json::from_str(&raw).ok()?;
+    if saved.hwnd == 0 || !Self::is_chrome_hwnd_matching_pid(saved.hwnd, saved.pid) {
+      return None;
+    }
+    Some(saved)
+  }
+
+  #[cfg(windows)]
+  fn is_profile_lockfile_held(profile_dir: &Path) -> bool {
+    let lock_path = profile_dir.join("lockfile");
+    if !lock_path.exists() {
+      return false;
+    }
+    std::fs::OpenOptions::new()
+      .write(true)
+      .open(&lock_path)
+      .is_err()
+  }
+
+  #[cfg(windows)]
+  fn find_existing_profile_window(uuid: &str) -> Option<(isize, u32)> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    if uuid.is_empty() || !uuid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+      return None;
+    }
+    let needle = format!("chrome-profiles\\{uuid}");
+    let ps_cmd = format!(
+      "Get-CimInstance Win32_Process -Filter \"Name='chrome.exe' OR Name='msedge.exe'\" | Where-Object {{ $_.CommandLine -like '*{needle}*' -and $_.CommandLine -notlike '*--type=*' }} | Select-Object -ExpandProperty ProcessId"
+    );
+    let output = std::process::Command::new("powershell.exe")
+      .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &ps_cmd])
+      .creation_flags(CREATE_NO_WINDOW)
+      .output()
+      .ok()?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let pids: Vec<u32> = stdout
+      .lines()
+      .filter_map(|line| line.trim().parse::<u32>().ok())
+      .collect();
+    if pids.is_empty() {
+      return None;
+    }
+    let wins = Self::enum_chrome_hwnds();
+    for pid in pids {
+      if let Some((hwnd, win_pid, ..)) = wins.iter().find(|(_, p, ..)| *p == pid) {
+        return Some((*hwnd, *win_pid));
+      }
+    }
+    None
+  }
+
+  #[cfg(windows)]
+  fn is_chrome_hwnd_matching_pid(raw_hwnd: isize, expected_pid: u32) -> bool {
+    if raw_hwnd == 0 {
+      return false;
+    }
+    unsafe {
+      use windows::Win32::Foundation::{HWND, RECT};
+      use windows::Win32::UI::WindowsAndMessaging::{
+        GetClassNameW, GetWindowRect, GetWindowThreadProcessId,
+      };
+      let hwnd = HWND(raw_hwnd as *mut core::ffi::c_void);
+      let mut rect = RECT::default();
+      if GetWindowRect(hwnd, &mut rect).is_err() {
+        return false;
+      }
+      let mut buf = [0u16; 64];
+      let len = GetClassNameW(hwnd, &mut buf);
+      if len <= 0 || String::from_utf16_lossy(&buf[..len as usize]) != "Chrome_WidgetWin_1" {
+        return false;
+      }
+      if expected_pid == 0 {
+        return true;
+      }
+      let mut actual_pid: u32 = 0;
+      let _ = GetWindowThreadProcessId(hwnd, Some(&mut actual_pid));
+      actual_pid == expected_pid
+    }
+  }
+
+  #[cfg(windows)]
+  fn foreground_chrome_hwnd() -> Option<(isize, u32)> {
+    unsafe {
+      use windows::Win32::UI::WindowsAndMessaging::{
+        GetClassNameW, GetForegroundWindow, GetWindowThreadProcessId,
+      };
+      let hwnd = GetForegroundWindow();
+      if hwnd.is_invalid() {
+        return None;
+      }
+      let mut buf = [0u16; 64];
+      let len = GetClassNameW(hwnd, &mut buf);
+      if len <= 0 || String::from_utf16_lossy(&buf[..len as usize]) != "Chrome_WidgetWin_1" {
+        return None;
+      }
+      let mut pid: u32 = 0;
+      let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+      Some((hwnd.0 as isize, pid))
+    }
+  }
+
+  #[cfg(windows)]
+  fn raw_foreground_hwnd() -> isize {
+    unsafe {
+      use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+      let hwnd = GetForegroundWindow();
+      if hwnd.is_invalid() {
+        0
+      } else {
+        hwnd.0 as isize
+      }
+    }
+  }
+
+  #[cfg(windows)]
+  fn get_window_rect(raw_hwnd: isize) -> Option<(i32, i32, i32, i32)> {
+    if raw_hwnd == 0 {
+      return None;
+    }
+    unsafe {
+      use windows::Win32::Foundation::{HWND, RECT};
+      use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+      let hwnd = HWND(raw_hwnd as *mut core::ffi::c_void);
+      let mut r = RECT::default();
+      if GetWindowRect(hwnd, &mut r).is_ok() {
+        Some((r.left, r.top, r.right, r.bottom))
+      } else {
+        None
+      }
+    }
+  }
+
+  #[cfg(windows)]
+  fn get_cursor_pos() -> Option<(i32, i32)> {
+    unsafe {
+      use windows::Win32::Foundation::POINT;
+      use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+      let mut pt = POINT::default();
+      if GetCursorPos(&mut pt).is_ok() {
+        Some((pt.x, pt.y))
+      } else {
+        None
+      }
+    }
+  }
+
+  #[cfg(windows)]
+  fn is_hwnd_chrome_fullscreen(raw_hwnd: isize) -> bool {
+    if raw_hwnd == 0 {
+      return false;
+    }
+    unsafe {
+      use windows::Win32::Foundation::{HWND, RECT};
+      use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongW, GetWindowRect, GWL_STYLE, WS_CAPTION,
+      };
+      let hwnd = HWND(raw_hwnd as *mut core::ffi::c_void);
+      let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+      let has_caption = (style & WS_CAPTION.0) == WS_CAPTION.0;
+      if has_caption {
+        return false;
+      }
+      let mut r = RECT::default();
+      if GetWindowRect(hwnd, &mut r).is_err() {
+        return false;
+      }
+      (r.right - r.left) >= 640 && (r.bottom - r.top) >= 400
+    }
+  }
+
+  #[cfg(windows)]
+  fn tuck_fullscreen_chrome_behind_main(raw_hwnd: isize, main_hwnd: isize) {
+    if raw_hwnd == 0 || main_hwnd == 0 {
+      return;
+    }
+    Self::set_hwnd_owner(raw_hwnd, 0);
+    unsafe {
+      use windows::Win32::Foundation::HWND;
+      use windows::Win32::UI::WindowsAndMessaging::{
+        SetForegroundWindow, SetWindowPos, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+      };
+      let hwnd = HWND(raw_hwnd as *mut core::ffi::c_void);
+      let owner = HWND(main_hwnd as *mut core::ffi::c_void);
+      let _ = SetWindowPos(
+        hwnd,
+        Some(owner),
+        0,
+        0,
+        0,
+        0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+      );
+      let _ = SetForegroundWindow(owner);
+    }
+  }
+
+  #[cfg(windows)]
+  fn restore_fullscreen_chrome_front(raw_hwnd: isize, main_hwnd: isize, activate: bool) {
+    if raw_hwnd == 0 {
+      return;
+    }
+    if main_hwnd != 0 {
+      Self::set_hwnd_owner(raw_hwnd, main_hwnd);
+    }
+    unsafe {
+      use windows::Win32::Foundation::HWND;
+      use windows::Win32::UI::WindowsAndMessaging::{
+        SetForegroundWindow, SetWindowPos, HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        SWP_SHOWWINDOW,
+      };
+      let hwnd = HWND(raw_hwnd as *mut core::ffi::c_void);
+      let flags = if activate {
+        SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW
+      } else {
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW
+      };
+      let _ = SetWindowPos(hwnd, Some(HWND_TOP), 0, 0, 0, 0, flags);
+      if activate {
+        let _ = SetForegroundWindow(hwnd);
+      }
     }
   }
 
@@ -242,8 +517,8 @@ impl NativeChromeManager {
         let _ = ShowWindow(hwnd, SW_RESTORE);
       }
       // 补偿 Windows 10/11 Chrome 隐形阴影边框（左右底约 7px）；
-      // 沉浸全屏模式下（rect.x 贴近屏幕左侧 <= 24px）保留左侧边缘不被阴影吃掉，确保鼠标靠左能触发账号切换抽屉
-      let left_pad = if rect.x <= 24 { 0 } else { 7 };
+      // 沉浸全屏模式下保留左侧边缘不被阴影吃掉，确保鼠标靠左能触发账号切换抽屉（兼容多屏与高 DPI）
+      let left_pad = if rect.no_left_pad { 0 } else { 7 };
       let x = rect.x - left_pad;
       let y = rect.y;
       let w = (rect.width + left_pad + 7).max(320);
@@ -270,12 +545,25 @@ impl NativeChromeManager {
     unsafe {
       use windows::Win32::Foundation::HWND;
       use windows::Win32::UI::WindowsAndMessaging::{
-        IsIconic, SetWindowPos, ShowWindow, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_SHOWNOACTIVATE,
+        IsIconic, SetWindowPos, ShowWindow, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        SWP_SHOWWINDOW, SW_SHOWNOACTIVATE,
       };
       let hwnd = HWND(raw_hwnd as *mut core::ffi::c_void);
       let owner = HWND(main_hwnd as *mut core::ffi::c_void);
       if IsIconic(hwnd).as_bool() {
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+      }
+      if Self::is_hwnd_chrome_fullscreen(raw_hwnd) {
+        let _ = SetWindowPos(
+          hwnd,
+          Some(owner),
+          0,
+          0,
+          0,
+          0,
+          SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+        return;
       }
       // 严丝合缝藏在主窗口右侧舞台正后方并内缩 2px，避免边缘露边，同时保持渲染管线全速运转
       let x = rect.x + 2;
@@ -386,15 +674,38 @@ impl NativeChromeManager {
       };
       let proxy_sig = resolved_proxy_str.clone().unwrap_or_default();
 
-      // 检查是否已在运行且代理一致
+      // 1) 检查内存表是否已在运行且代理一致；若刚升级/重启过，则先尝试从 .senluo-chrome.json 秒级无感重连旧窗口（绝不再多开重复标签页）
       let mut old_hwnd_to_close: Option<isize> = None;
       let existing_ok = {
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         guard.entries.retain(|_, e| Self::is_hwnd_alive(e.hwnd));
         guard.active_key = Some(key.clone());
         guard.last_error = None;
-        if let Some(entry) = guard.entries.get(&key) {
+        if !guard.entries.contains_key(&key) {
+          if let Some(saved) = Self::load_live_persisted_handle(app_data_dir, &key.uuid) {
+            let owned_by_other = guard.entries.values().any(|e| e.hwnd == saved.hwnd);
+            if !owned_by_other {
+              if saved.proxy_signature == proxy_sig {
+                guard.entries.insert(
+                  key.clone(),
+                  HostedChromeEntry {
+                    pid: saved.pid,
+                    hwnd: saved.hwnd,
+                    owner_hwnd: 0,
+                    detached: false,
+                    proxy_signature: saved.proxy_signature,
+                    last_applied_rect: None,
+                  },
+                );
+              } else {
+                old_hwnd_to_close = Some(saved.hwnd);
+              }
+            }
+          }
+        }
+        if let Some(entry) = guard.entries.get_mut(&key) {
           if entry.proxy_signature == proxy_sig {
+            entry.owner_hwnd = if entry.detached { 0 } else { owner_hwnd };
             Some((entry.hwnd, entry.detached))
           } else {
             old_hwnd_to_close = Some(entry.hwnd);
@@ -416,8 +727,15 @@ impl NativeChromeManager {
           Self::focus_hwnd(hwnd);
         } else if should_show_now {
           if let Some(rect) = initial_rect {
-            Self::apply_hwnd_dock(hwnd, owner_hwnd, rect, false);
+            if Self::is_hwnd_chrome_fullscreen(hwnd) && rect.immersive && !rect.immersive_drawer_open
+            {
+              Self::restore_fullscreen_chrome_front(hwnd, owner_hwnd, true);
+            } else {
+              Self::apply_hwnd_dock(hwnd, owner_hwnd, rect, false);
+            }
           }
+        } else if let (true, Some(rect)) = (owner_hwnd != 0, initial_rect) {
+          Self::park_hwnd_behind_main(hwnd, owner_hwnd, rect);
         }
         return Ok(());
       }
@@ -425,6 +743,59 @@ impl NativeChromeManager {
       let profile_dir = app_data_dir.join("chrome-profiles").join(&key.uuid);
       std::fs::create_dir_all(&profile_dir)
         .map_err(|e| format!("创建独立 Chrome 配置目录失败: {e}"))?;
+
+      // 2) 若该账号配置目录已有正在运行的旧版 Chrome（lockfile 被独占锁定，例如升级前就已打开、尚未写入 .senluo-chrome.json），
+      // 先按精确目录名找到它的进程与窗口句柄直接接管，绝对不重复拉起 chrome.exe，彻底杜绝切回来多开重复页签！
+      if Self::is_profile_lockfile_held(&profile_dir) {
+        let uuid_clone = key.uuid.clone();
+        let adopted = tokio::task::spawn_blocking(move || Self::find_existing_profile_window(&uuid_clone))
+          .await
+          .ok()
+          .flatten();
+        if let Some((hwnd, resolved_pid)) = adopted {
+          Self::save_persisted_handle(app_data_dir, &key.uuid, resolved_pid, hwnd, &proxy_sig);
+          let still_active = {
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let owned_by_other = guard
+              .entries
+              .iter()
+              .any(|(k, e)| k != &key && e.hwnd == hwnd);
+            if !owned_by_other {
+              guard.entries.insert(
+                key.clone(),
+                HostedChromeEntry {
+                  pid: resolved_pid,
+                  hwnd,
+                  owner_hwnd: if should_show_now { owner_hwnd } else { 0 },
+                  detached: false,
+                  proxy_signature: proxy_sig.clone(),
+                  last_applied_rect: None,
+                },
+              );
+              guard.active_key.as_ref() == Some(&key)
+            } else {
+              false
+            }
+          };
+          if still_active && should_show_now {
+            if let Some(rect) = initial_rect {
+              Self::apply_hwnd_dock(hwnd, owner_hwnd, rect, false);
+            }
+          } else if let (true, Some(rect)) = (owner_hwnd != 0, initial_rect) {
+            Self::park_hwnd_behind_main(hwnd, owner_hwnd, rect);
+          }
+          crate::observability::log_event(
+            "INFO",
+            "native_chrome",
+            &format!(
+              "adopted existing profile browser={browser_name} provider={} id={} pid={resolved_pid}",
+              key.provider_id.as_str(),
+              &key.uuid[..8.min(key.uuid.len())]
+            ),
+          );
+          return Ok(());
+        }
+      }
 
       let existing_hwnds: std::collections::HashSet<isize> =
         Self::enum_chrome_hwnds().into_iter().map(|(h, ..)| h).collect();
@@ -460,43 +831,55 @@ impl NativeChromeManager {
       })?;
       let child_pid = child.id();
 
-      let mut found_hwnd: Option<isize> = None;
+      let mut found_hwnd: Option<(isize, u32)> = None;
       for attempt in 0..75 {
         tokio::time::sleep(std::time::Duration::from_millis(80)).await;
         let wins = Self::enum_chrome_hwnds();
-        if let Some((h, ..)) = wins
+        if let Some((h, pid, ..)) = wins
           .iter()
           .find(|(h, pid, ..)| *pid == child_pid && !owned_hwnds.contains(h))
         {
-          found_hwnd = Some(*h);
+          found_hwnd = Some((*h, *pid));
           break;
         }
         if attempt >= 5 {
-          if let Some((h, ..)) = wins
+          if let Some((h, pid, ..)) = wins
             .iter()
             .find(|(h, ..)| !existing_hwnds.contains(h) && !owned_hwnds.contains(h))
           {
-            found_hwnd = Some(*h);
+            found_hwnd = Some((*h, *pid));
             break;
+          }
+        }
+        // 兜底：若该账号的旧 Chrome 窗口升级前就已打开，Chrome 会把启动请求转给旧窗口并激活它到前台，
+        // 此时直接接管前台的未归属 Chrome 窗口并持久化句柄，避免报错及后续重复开标签页
+        if attempt >= 12 {
+          if let Some((fg_h, fg_pid)) = Self::foreground_chrome_hwnd() {
+            if !owned_hwnds.contains(&fg_h) {
+              found_hwnd = Some((fg_h, fg_pid));
+              break;
+            }
           }
         }
       }
 
-      let Some(hwnd) = found_hwnd else {
+      let Some((hwnd, resolved_pid)) = found_hwnd else {
         let msg = format!(
-          "已启动 {browser_name}，但暂未捕获到窗口句柄；请稍后点「重试贴合」或切到该窗口"
+          "已启动 {browser_name}，但暂未捕获到窗口句柄；请先手动关闭旧的 {browser_name} 窗口后再点「重启」"
         );
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         guard.last_error = Some((key.clone(), msg.clone()));
         return Err(msg);
       };
 
+      Self::save_persisted_handle(app_data_dir, &key.uuid, resolved_pid, hwnd, &proxy_sig);
+
       let still_active = {
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         guard.entries.insert(
           key.clone(),
           HostedChromeEntry {
-            pid: child_pid,
+            pid: resolved_pid,
             hwnd,
             owner_hwnd,
             detached: false,
@@ -539,6 +922,149 @@ impl NativeChromeManager {
     }
   }
 
+  pub fn spawn_immersive_edge_watcher(&self, app: tauri::AppHandle) {
+    #[cfg(not(windows))]
+    {
+      let _ = app;
+    }
+    #[cfg(windows)]
+    {
+      use tauri::{Emitter, Manager};
+      let state = Arc::clone(&self.state);
+      tauri::async_runtime::spawn(async move {
+        let mut edge_open = false;
+        let mut opened_at: Option<std::time::Instant> = None;
+        let mut leave_since: Option<std::time::Instant> = None;
+        loop {
+          let snap = {
+            let guard = state.lock().unwrap_or_else(|e| e.into_inner());
+            let active_hwnd = guard
+              .active_key
+              .as_ref()
+              .and_then(|k| guard.entries.get(k))
+              .filter(|e| !e.detached)
+              .map(|e| e.hwnd);
+            (
+              active_hwnd,
+              guard.last_main_hwnd,
+              guard.last_dock_rect,
+              guard.last_modal_active,
+              guard.last_main_hidden,
+            )
+          };
+
+          let (Some(chrome_hwnd), main_hwnd, dock_rect, modal_active, main_hidden) = snap else {
+            edge_open = false;
+            leave_since = None;
+            tokio::time::sleep(std::time::Duration::from_millis(220)).await;
+            continue;
+          };
+
+          if main_hwnd == 0 || main_hidden || modal_active || !Self::is_hwnd_alive(chrome_hwnd) {
+            edge_open = false;
+            leave_since = None;
+            tokio::time::sleep(std::time::Duration::from_millis(180)).await;
+            continue;
+          }
+
+          // 若前端已主动关闭抽屉（例如用户在抽屉中点击了某个账号），同步复位边缘状态
+          if edge_open
+            && opened_at.is_some_and(|t| t.elapsed() >= std::time::Duration::from_millis(450))
+            && dock_rect.is_some_and(|r| r.immersive && !r.immersive_drawer_open)
+          {
+            edge_open = false;
+            leave_since = None;
+          }
+
+          let fg = Self::raw_foreground_hwnd();
+          let is_our_focus = fg == main_hwnd || fg == chrome_hwnd;
+          if !is_our_focus {
+            if edge_open {
+              edge_open = false;
+              leave_since = None;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+            continue;
+          }
+
+          let chrome_fs = Self::is_hwnd_chrome_fullscreen(chrome_hwnd);
+          let senluo_fs = dock_rect.is_some_and(|r| r.immersive);
+          if !chrome_fs && !senluo_fs {
+            if edge_open {
+              edge_open = false;
+              leave_since = None;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+            continue;
+          }
+
+          let bounds = if chrome_fs {
+            Self::get_window_rect(chrome_hwnd)
+          } else {
+            Self::get_window_rect(main_hwnd)
+          };
+          let Some((left, top, _right, bottom)) = bounds else {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            continue;
+          };
+          let Some((cx, cy)) = Self::get_cursor_pos() else {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            continue;
+          };
+
+          let in_vertical = cy >= top && cy <= bottom;
+          if !edge_open {
+            if in_vertical && cx >= left - 2 && cx <= left + 10 {
+              edge_open = true;
+              opened_at = Some(std::time::Instant::now());
+              leave_since = None;
+              if chrome_fs {
+                if let Ok(mut guard) = state.lock() {
+                  guard.fullscreen_tucked_hwnd = Some(chrome_hwnd);
+                }
+                Self::tuck_fullscreen_chrome_behind_main(chrome_hwnd, main_hwnd);
+              }
+              let _ = app.emit(
+                "desktop-immersive-edge-hover",
+                serde_json::json!({
+                  "open": true,
+                  "fromChromeFullscreen": chrome_fs,
+                }),
+              );
+            }
+          } else {
+            let scale = app
+              .get_window("main")
+              .and_then(|w| w.scale_factor().ok())
+              .unwrap_or(1.0);
+            let drawer_right = left + ((296.0 * scale).round() as i32);
+            if !in_vertical || cx > drawer_right {
+              match leave_since {
+                None => leave_since = Some(std::time::Instant::now()),
+                Some(t) if t.elapsed() >= std::time::Duration::from_millis(260) => {
+                  edge_open = false;
+                  leave_since = None;
+                  let _ = app.emit(
+                    "desktop-immersive-edge-hover",
+                    serde_json::json!({
+                      "open": false,
+                      "fromChromeFullscreen": chrome_fs,
+                    }),
+                  );
+                }
+                _ => {}
+              }
+            } else {
+              leave_since = None;
+            }
+          }
+
+          tokio::time::sleep(std::time::Duration::from_millis(75)).await;
+        }
+      });
+    }
+  }
+
   pub fn sync_layout(
     &self,
     owner_hwnd: isize,
@@ -562,10 +1088,21 @@ impl NativeChromeManager {
       let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
       guard.entries.retain(|_, e| Self::is_hwnd_alive(e.hwnd));
       guard.active_key = active_chrome_key.cloned();
+      let prev_immersive = guard.was_immersive;
+      let now_immersive = dock_rect.is_some_and(|r| r.immersive);
+      guard.was_immersive = now_immersive;
+      guard.last_main_hwnd = owner_hwnd;
+      guard.last_dock_rect = dock_rect;
+      guard.last_modal_active = modal_active;
+      guard.last_main_hidden = main_hidden;
+      let prev_tucked = guard.fullscreen_tucked_hwnd;
+      let mut next_tucked = prev_tucked;
 
       let mut to_hide: Vec<isize> = Vec::new();
       let mut to_park: Vec<(isize, DockRect)> = Vec::new();
       let mut to_dock: Option<(isize, isize, DockRect)> = None;
+      let mut to_tuck_fs: Option<isize> = None;
+      let mut to_restore_fs: Option<(isize, bool)> = None;
 
       for (k, entry) in guard.entries.iter_mut() {
         if entry.detached {
@@ -581,15 +1118,29 @@ impl NativeChromeManager {
         let rect = dock_rect.unwrap();
         let is_target = active_chrome_key == Some(k);
         if is_target && !modal_active {
-          let need_owner = if entry.owner_hwnd != owner_hwnd {
-            entry.owner_hwnd = owner_hwnd;
-            owner_hwnd
+          let is_chrome_fs = Self::is_hwnd_chrome_fullscreen(entry.hwnd);
+          if is_chrome_fs && !(prev_immersive && !now_immersive) {
+            if rect.immersive_drawer_open {
+              entry.owner_hwnd = 0;
+              next_tucked = Some(entry.hwnd);
+              to_tuck_fs = Some(entry.hwnd);
+            } else {
+              entry.owner_hwnd = owner_hwnd;
+              let was_tucked = prev_tucked == Some(entry.hwnd);
+              if was_tucked {
+                next_tucked = None;
+              }
+              to_restore_fs = Some((entry.hwnd, was_tucked));
+            }
           } else {
-            0
-          };
-          let sig = (rect.x, rect.y, rect.width, rect.height, true);
-          entry.last_applied_rect = Some(sig);
-          to_dock = Some((entry.hwnd, need_owner, rect));
+            if prev_tucked == Some(entry.hwnd) {
+              next_tucked = None;
+            }
+            entry.owner_hwnd = owner_hwnd;
+            let sig = (rect.x, rect.y, rect.width, rect.height, true);
+            entry.last_applied_rect = Some(sig);
+            to_dock = Some((entry.hwnd, owner_hwnd, rect));
+          }
         } else {
           // 切走的非当前账号或弹窗打开期间：不再 SW_HIDE，改为叠放在主窗口正后方保持可见出帧，
           // 确保 Muse 浏览器插件的后台截图、点击与页面任务 100% 满速运行不中断
@@ -599,6 +1150,7 @@ impl NativeChromeManager {
           to_park.push((entry.hwnd, rect));
         }
       }
+      guard.fullscreen_tucked_hwnd = next_tucked;
       drop(guard);
 
       for hwnd in to_hide {
@@ -606,6 +1158,12 @@ impl NativeChromeManager {
       }
       for (hwnd, rect) in to_park {
         Self::park_hwnd_behind_main(hwnd, owner_hwnd, rect);
+      }
+      if let Some(hwnd) = to_tuck_fs {
+        Self::tuck_fullscreen_chrome_behind_main(hwnd, owner_hwnd);
+      }
+      if let Some((hwnd, activate)) = to_restore_fs {
+        Self::restore_fullscreen_chrome_front(hwnd, owner_hwnd, activate);
       }
       if let Some((hwnd, need_owner, rect)) = to_dock {
         Self::apply_hwnd_dock(hwnd, need_owner, rect, false);

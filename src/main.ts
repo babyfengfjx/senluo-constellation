@@ -3676,12 +3676,17 @@ function scheduleDesktopImmersiveDrawerClose(): void {
   }, 260);
 }
 
-async function setDesktopImmersiveMode(enabled: boolean): Promise<void> {
+async function setDesktopImmersiveMode(enabled: boolean, openDrawerInitially = false): Promise<void> {
   if (!snapshot || isMobilePlatform(snapshot.platform)) return;
-  if (desktopImmersiveMode === enabled) return;
+  if (desktopImmersiveMode === enabled) {
+    if (enabled && openDrawerInitially) {
+      setDesktopImmersiveDrawerOpen(true);
+    }
+    return;
+  }
   clearDesktopImmersiveHideTimer();
   desktopImmersiveMode = enabled;
-  desktopImmersiveDrawerOpen = false;
+  desktopImmersiveDrawerOpen = enabled ? openDrawerInitially : false;
   try {
     await invoke<void>("window_control", {
       action: enabled ? "enter_fullscreen" : "exit_fullscreen",
@@ -38125,6 +38130,24 @@ async function bootstrap(): Promise<void> {
   void listen("desktop-toggle-immersive", () => {
     void toggleDesktopImmersiveMode();
   });
+
+  void listen<{ open: boolean; fromChromeFullscreen?: boolean }>(
+    "desktop-immersive-edge-hover",
+    (event) => {
+      if (!snapshot || isMobilePlatform(snapshot.platform)) return;
+      const open = Boolean(event.payload?.open);
+      const fromChromeFs = Boolean(event.payload?.fromChromeFullscreen);
+      if (open) {
+        if (!desktopImmersiveMode && fromChromeFs) {
+          void setDesktopImmersiveMode(true, true);
+        } else if (desktopImmersiveMode) {
+          setDesktopImmersiveDrawerOpen(true);
+        }
+      } else if (desktopImmersiveMode) {
+        setDesktopImmersiveDrawerOpen(false);
+      }
+    }
+  );
 
   void listen<string>("welfare-refresh", () => {
     void refreshWelfareData(true, true);

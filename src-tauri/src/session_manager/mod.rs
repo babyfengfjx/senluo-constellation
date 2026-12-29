@@ -4720,6 +4720,10 @@ impl SessionManager {
         .map(|_| slot.account_key.clone())
     });
 
+    let immersive = locked.desktop_top_offset <= 1.0
+      && locked.desktop_right_inset <= 1.0
+      && locked.desktop_bottom_inset <= 1.0;
+    let immersive_drawer_open = immersive && locked.desktop_left_pane_width >= 100.0;
     let chrome_dock_rect = if right_phys > 1 && wv_height_phys > 1 {
       main_win
         .inner_position()
@@ -4729,6 +4733,9 @@ impl SessionManager {
           y: pos.y + top_phys as i32,
           width: right_phys as i32,
           height: wv_height_phys as i32,
+          no_left_pad: immersive,
+          immersive,
+          immersive_drawer_open,
         })
     } else {
       None

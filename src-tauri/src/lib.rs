@@ -4652,6 +4652,12 @@ pub fn run() {
           let _ = main_window.maximize();
         }
 
+        let app_for_edge = app.handle().clone();
+        let mgr_for_edge = Arc::clone(&session_mgr);
+        tauri::async_runtime::spawn(async move {
+          mgr_for_edge.start_native_chrome_edge_watcher(app_for_edge).await;
+        });
+
         let app_for_resize = app.handle().clone();
         let mgr_for_resize = Arc::clone(&session_mgr);
         let resize_seq = Arc::new(std::sync::atomic::AtomicU64::new(0));

@@ -7169,12 +7169,25 @@ impl SessionManager {
       return None;
     }
     let pos = main_win.inner_position().ok()?;
+    let immersive = locked.desktop_top_offset <= 1.0
+      && locked.desktop_right_inset <= 1.0
+      && locked.desktop_bottom_inset <= 1.0;
+    let immersive_drawer_open = immersive && locked.desktop_left_pane_width >= 100.0;
     Some(crate::native_chrome::DockRect {
       x: pos.x + left_phys as i32,
       y: pos.y + top_phys as i32,
       width: right_phys as i32,
       height: wv_height_phys as i32,
+      no_left_pad: immersive,
+      immersive,
+      immersive_drawer_open,
     })
+  }
+
+  #[cfg(desktop)]
+  pub async fn start_native_chrome_edge_watcher(&self, app: AppHandle) {
+    let locked = self.inner.lock().await;
+    locked.native_chrome.spawn_immersive_edge_watcher(app);
   }
 
   #[cfg(desktop)]
