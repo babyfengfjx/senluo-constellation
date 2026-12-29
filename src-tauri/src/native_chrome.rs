@@ -261,6 +261,40 @@ impl NativeChromeManager {
   }
 
   #[cfg(windows)]
+  fn park_hwnd_behind_main(raw_hwnd: isize, main_hwnd: isize, rect: DockRect) {
+    if raw_hwnd == 0 || main_hwnd == 0 {
+      return;
+    }
+    // 解除 Owner 以便叠放到主窗口正后方，保持可见可出帧，防止 Chromium 停止合成导致插件截图/点击停滞
+    Self::set_hwnd_owner(raw_hwnd, 0);
+    unsafe {
+      use windows::Win32::Foundation::HWND;
+      use windows::Win32::UI::WindowsAndMessaging::{
+        IsIconic, SetWindowPos, ShowWindow, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_SHOWNOACTIVATE,
+      };
+      let hwnd = HWND(raw_hwnd as *mut core::ffi::c_void);
+      let owner = HWND(main_hwnd as *mut core::ffi::c_void);
+      if IsIconic(hwnd).as_bool() {
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+      }
+      // 严丝合缝藏在主窗口右侧舞台正后方并内缩 2px，避免边缘露边，同时保持渲染管线全速运转
+      let x = rect.x + 2;
+      let y = rect.y + 2;
+      let w = (rect.width - 4).max(320);
+      let h = (rect.height - 4).max(240);
+      let _ = SetWindowPos(
+        hwnd,
+        Some(owner),
+        x,
+        y,
+        w,
+        h,
+        SWP_NOACTIVATE | SWP_SHOWWINDOW,
+      );
+    }
+  }
+
+  #[cfg(windows)]
   fn hide_hwnd(raw_hwnd: isize) {
     if raw_hwnd == 0 {
       return;
@@ -403,7 +437,8 @@ impl NativeChromeManager {
       cmd
         .arg(format!("--user-data-dir={}", profile_dir.display()))
         .arg("--no-first-run")
-        .arg("--no-default-browser-check");
+        .arg("--no-default-browser-check")
+        .arg("--disable-backgrounding-occluded-windows");
       if let Some(ref p) = resolved_proxy_str {
         cmd.arg(format!("--proxy-server={p}"));
       }
@@ -476,6 +511,13 @@ impl NativeChromeManager {
         if let Some(rect) = initial_rect {
           Self::apply_hwnd_dock(hwnd, owner_hwnd, rect, false);
         }
+      } else if let (true, Some(rect)) = (owner_hwnd != 0, initial_rect) {
+        if let Ok(mut guard) = self.state.lock() {
+          if let Some(e) = guard.entries.get_mut(&key) {
+            e.owner_hwnd = 0;
+          }
+        }
+        Self::park_hwnd_behind_main(hwnd, owner_hwnd, rect);
       } else {
         if owner_hwnd != 0 {
           Self::set_hwnd_owner(hwnd, owner_hwnd);
@@ -502,11 +544,18 @@ impl NativeChromeManager {
     owner_hwnd: isize,
     active_chrome_key: Option<&AccountKey>,
     dock_rect: Option<DockRect>,
-    blocked_or_hidden: bool,
+    modal_active: bool,
+    main_hidden: bool,
   ) {
     #[cfg(not(windows))]
     {
-      let _ = (owner_hwnd, active_chrome_key, dock_rect, blocked_or_hidden);
+      let _ = (
+        owner_hwnd,
+        active_chrome_key,
+        dock_rect,
+        modal_active,
+        main_hidden,
+      );
     }
     #[cfg(windows)]
     {
@@ -515,39 +564,48 @@ impl NativeChromeManager {
       guard.active_key = active_chrome_key.cloned();
 
       let mut to_hide: Vec<isize> = Vec::new();
+      let mut to_park: Vec<(isize, DockRect)> = Vec::new();
       let mut to_dock: Option<(isize, isize, DockRect)> = None;
 
       for (k, entry) in guard.entries.iter_mut() {
         if entry.detached {
           continue;
         }
-        let is_target = active_chrome_key == Some(k);
-        if is_target && !blocked_or_hidden {
-          if let Some(rect) = dock_rect {
-            let need_owner = if owner_hwnd != 0 && entry.owner_hwnd != owner_hwnd {
-              entry.owner_hwnd = owner_hwnd;
-              owner_hwnd
-            } else {
-              0
-            };
-            let sig = (rect.x, rect.y, rect.width, rect.height, true);
-            entry.last_applied_rect = Some(sig);
-            to_dock = Some((entry.hwnd, need_owner, rect));
-          } else {
-            entry.last_applied_rect = None;
-            to_hide.push(entry.hwnd);
-          }
-        } else {
-          if entry.last_applied_rect.is_some_and(|s| s.4) || !is_target {
+        if main_hidden || dock_rect.is_none() || owner_hwnd == 0 {
+          if entry.last_applied_rect.is_some_and(|s| s.4) || entry.last_applied_rect.is_none() {
             entry.last_applied_rect = Some((0, 0, 0, 0, false));
             to_hide.push(entry.hwnd);
           }
+          continue;
+        }
+        let rect = dock_rect.unwrap();
+        let is_target = active_chrome_key == Some(k);
+        if is_target && !modal_active {
+          let need_owner = if entry.owner_hwnd != owner_hwnd {
+            entry.owner_hwnd = owner_hwnd;
+            owner_hwnd
+          } else {
+            0
+          };
+          let sig = (rect.x, rect.y, rect.width, rect.height, true);
+          entry.last_applied_rect = Some(sig);
+          to_dock = Some((entry.hwnd, need_owner, rect));
+        } else {
+          // 切走的非当前账号或弹窗打开期间：不再 SW_HIDE，改为叠放在主窗口正后方保持可见出帧，
+          // 确保 Muse 浏览器插件的后台截图、点击与页面任务 100% 满速运行不中断
+          entry.owner_hwnd = 0;
+          let sig = (rect.x + 2, rect.y + 2, rect.width, rect.height, true);
+          entry.last_applied_rect = Some(sig);
+          to_park.push((entry.hwnd, rect));
         }
       }
       drop(guard);
 
       for hwnd in to_hide {
         Self::hide_hwnd(hwnd);
+      }
+      for (hwnd, rect) in to_park {
+        Self::park_hwnd_behind_main(hwnd, owner_hwnd, rect);
       }
       if let Some((hwnd, need_owner, rect)) = to_dock {
         Self::apply_hwnd_dock(hwnd, need_owner, rect, false);
