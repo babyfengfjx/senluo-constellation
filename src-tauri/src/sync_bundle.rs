@@ -160,6 +160,8 @@ pub struct SyncBundlePayload {
   pub notes: Vec<NoteRecord>,
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   pub proxy_pools: Vec<ProxyPool>,
+  #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+  pub deleted_proxy_pools: BTreeMap<String, u64>,
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   pub provider_order: Vec<String>,
   #[serde(default, skip_serializing_if = "Option::is_none")]

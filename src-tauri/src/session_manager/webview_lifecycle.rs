@@ -1070,6 +1070,8 @@ impl SessionManager {
         Abort(ManagerSnapshot),
       }
 
+      #[cfg(windows)]
+      let mut same_proxy_suspend_victims: Vec<(AccountKey, String, u64, Arc<AtomicBool>)> = Vec::new();
       let plan = {
         let mut locked = self.inner.lock().await;
         if !locked.conflicts.is_empty() {
@@ -1209,9 +1211,17 @@ impl SessionManager {
             }
             return Ok(snap);
           }
-          // Muse 强制开启同出口 IP 隔离：同 IP 下仅保持当前活跃的 1 个 Muse 实例，不同独立代理 IP 可多开热切换
+          // 同 IP 下 Windows 优先用 WebView2 原生 TrySuspend 冻结旧页面（保留在内存热池，切回 <50ms 零重载，且零后台 JS 心跳）
           if locked.store.settings.isolate_same_proxy_keep_alive || key.provider_id.is_muse() {
-            Self::evict_same_proxy_group_warm_entries(app, &mut locked, &key);
+            #[cfg(windows)]
+            {
+              same_proxy_suspend_victims =
+                Self::collect_same_proxy_suspend_victims(app, &mut locked, &key);
+            }
+            #[cfg(not(windows))]
+            {
+              Self::evict_same_proxy_group_warm_entries(app, &mut locked, &key);
+            }
           }
 
           let warm_state = locked.warm_pool.get(&key).and_then(|entry| {
@@ -1349,6 +1359,11 @@ impl SessionManager {
           }
         }
       };
+
+      #[cfg(windows)]
+      if !same_proxy_suspend_victims.is_empty() {
+        self.spawn_same_proxy_suspend_or_evict(app.clone(), same_proxy_suspend_victims);
+      }
 
       match plan {
         DesktopSwitchPlan::Abort(snap) => Ok(snap),

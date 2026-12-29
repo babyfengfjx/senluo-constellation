@@ -859,6 +859,8 @@ pub struct AppSettings {
   pub muse_video_max_switches: u8,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub user_avatar_url: Option<String>,
+  #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+  pub deleted_proxy_pools: BTreeMap<String, u64>,
 }
 
 impl Default for AppSettings {
@@ -906,6 +908,7 @@ impl Default for AppSettings {
       muse_video_cooldown_hours: default_muse_video_cooldown_hours(),
       muse_video_max_switches: default_muse_video_max_switches(),
       user_avatar_url: None,
+      deleted_proxy_pools: BTreeMap::new(),
     }
   }
 }
@@ -1070,6 +1073,8 @@ pub struct AccountRecord {
   pub proxy_pool_node_id: Option<String>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub proxy_session_nonce: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub proxy_updated_at_ms: Option<u64>,
   #[serde(default)]
   pub timezone: Option<String>,
   #[serde(default)]
@@ -2423,6 +2428,7 @@ fn migrate_from_value(root: impl std::borrow::Borrow<Value>) -> Result<(Accounts
         proxy_pool_id,
         proxy_pool_node_id,
         proxy_session_nonce,
+        proxy_updated_at_ms: None,
         timezone,
         avatar_url,
         quota_text,

@@ -1065,16 +1065,28 @@ class AccountWebOverlayHost(
 
         // Android ProxyController 是进程全局生效的：
         // 1) 切到不同代理（或代理 ↔ 直连）前，必须先销毁所有 proxyUrl 不同的驻留页面，彻底杜绝串 IP 与真实 IP 泄漏；
-        // 2) 对 Muse 额外维持同出口 IP 只保活当前 1 号。
-        val evictKeys = hotPages.entries
-            .filter { (k, e) ->
-                k != key && (e.proxyUrl != cleanedProxy || (spec.providerId == "muse" && k.first == "muse" && e.proxyUrl == cleanedProxy))
-            }
+        // 2) 同代理/直连下的多个 Muse 账号：不再销毁旧 WebView，改为隐藏 + onPause 冻结 JS/定时器并保活在内存热池中，
+        //    切回时零重载秒开且无后台并发心跳。
+        val evictDiffProxyKeys = hotPages.entries
+            .filter { (k, e) -> k != key && e.proxyUrl != cleanedProxy }
             .map { it.key }
-        for (evictKey in evictKeys) {
+        for (evictKey in evictDiffProxyKeys) {
             val evicted = hotPages.remove(evictKey)
             if (evicted != null && evicted.view !== mainWebView) {
                 destroySingleWebView(evicted.view)
+            }
+        }
+        if (spec.providerId == "muse") {
+            for ((k, entry) in hotPages) {
+                if (k != key && k.first == "muse" && entry.proxyUrl == cleanedProxy && entry.view !== mainWebView) {
+                    entry.view.visibility = View.GONE
+                    runCatching { entry.view.onPause() }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        runCatching {
+                            entry.view.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_WAIVED, false)
+                        }
+                    }
+                }
             }
         }
 

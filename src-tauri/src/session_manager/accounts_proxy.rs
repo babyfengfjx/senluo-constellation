@@ -306,6 +306,11 @@ impl SessionManager {
         }
       }
 
+      let initial_proxy_ts = if proxy_url.is_some() || clean_pool_id.is_some() {
+        Some(now_ms())
+      } else {
+        None
+      };
       let new_record = AccountRecord {
         provider_id: provider_id.clone(),
         uuid: uuid.clone(),
@@ -321,6 +326,7 @@ impl SessionManager {
         proxy_pool_id: clean_pool_id.clone(),
         proxy_pool_node_id: clean_pool_node_id.clone(),
         proxy_session_nonce: None,
+        proxy_updated_at_ms: initial_proxy_ts,
         timezone,
         avatar_url: None,
         quota_text: None,
@@ -1215,6 +1221,9 @@ impl SessionManager {
     if (proxy_changed || timezone_changed) && !locked.conflicts.is_empty() {
       return Err("请先处理 UUID 归属冲突后再修改代理或时区".to_string());
     }
+    if proxy_changed {
+      updated.proxy_updated_at_ms = Some(now_ms());
+    }
     if proxy_changed && updated.video_quota_cooldown_kind.as_deref() == Some("region") {
       updated.video_quota_cooldown_until_ms = None;
       updated.video_quota_cooldown_kind = None;
@@ -1292,7 +1301,7 @@ impl SessionManager {
 
   #[allow(clippy::too_many_arguments)]
   pub async fn save_proxy_pool(
-    &self,
+    self: &Arc<Self>,
     app: &AppHandle,
     pool_id: Option<&str>,
     raw_name: &str,
@@ -1363,7 +1372,7 @@ impl SessionManager {
           .collect()
       });
 
-    let (resolved_id, prev_pool, prev_account_bindings, prev_enable_ipv6, snap) = {
+    let (resolved_id, prev_pool, prev_deleted_ts, prev_account_bindings, prev_enable_ipv6, active_reopen_key, snap) = {
       let mut locked = self.inner.lock().await;
       let resolved_id = pool_id
         .map(str::trim)
@@ -1376,6 +1385,7 @@ impl SessionManager {
         .iter()
         .find(|p| p.id == resolved_id)
         .cloned();
+      let prev_deleted_ts = locked.store.settings.deleted_proxy_pools.remove(&resolved_id);
       let prev_enable_ipv6 = locked.store.settings.relay_proxy.enable_ipv6;
       let ipv6_changed = enable_ipv6.is_some_and(|v| v != prev_enable_ipv6);
       if let Some(v) = enable_ipv6 {
@@ -1436,6 +1446,7 @@ impl SessionManager {
           .any(|n| n.enabled && n.id == node_id)
       };
       let prev_pool_tz = prev_pool.as_ref().and_then(|p| p.timezone.clone());
+      let change_ts = now_ms();
       for acc in &mut locked.store.accounts {
         let key_tuple = (acc.provider_id.clone(), acc.uuid.clone());
         let should_bind = target_set.contains(&key_tuple);
@@ -1447,8 +1458,10 @@ impl SessionManager {
           acc.proxy_pool_node_id.clone(),
           acc.proxy_url.clone(),
           acc.timezone.clone(),
+          acc.proxy_updated_at_ms,
         );
         let mut modified_fields = false;
+        let mut proxy_binding_modified = false;
         if should_bind {
           let mut changed = false;
           if !was_bound {
@@ -1460,6 +1473,7 @@ impl SessionManager {
             }
             changed = true;
             modified_fields = true;
+            proxy_binding_modified = true;
           } else if prev_pool_tz != timezone {
             // 代理池联动默认时区被修改或清空时，同步更新/清除由此代理池继承的账号时区
             if prev_pool_tz.is_some() && acc.timezone == prev_pool_tz {
@@ -1482,6 +1496,7 @@ impl SessionManager {
                 acc.proxy_pool_node_id = desired;
                 changed = true;
                 modified_fields = true;
+                proxy_binding_modified = true;
               }
             }
           }
@@ -1509,6 +1524,7 @@ impl SessionManager {
             acc.timezone = None;
           }
           modified_fields = true;
+          proxy_binding_modified = true;
           affected_keys.push(AccountKey {
             provider_id: acc.provider_id.clone(),
             uuid: acc.uuid.clone(),
@@ -1518,6 +1534,9 @@ impl SessionManager {
             provider_id: acc.provider_id.clone(),
             uuid: acc.uuid.clone(),
           });
+        }
+        if proxy_binding_modified {
+          acc.proxy_updated_at_ms = Some(change_ts);
         }
         if modified_fields {
           prev_account_bindings.push(orig_binding);
@@ -1543,6 +1562,12 @@ impl SessionManager {
         crate::protocol_client::evict_protocol_http_client(u.as_ref());
       }
 
+      let active_reopen_key = locked
+        .active_slot
+        .as_ref()
+        .map(|s| s.account_key.clone())
+        .filter(|ak| affected_keys.contains(ak));
+
       #[cfg(desktop)]
       for key in affected_keys {
         locked.prewarm_failed.remove(&key);
@@ -1557,8 +1582,10 @@ impl SessionManager {
       (
         resolved_id,
         prev_pool,
+        prev_deleted_ts,
         prev_account_bindings,
         prev_enable_ipv6,
+        active_reopen_key,
         snap,
       )
     };
@@ -1575,8 +1602,11 @@ impl SessionManager {
         } else {
           locked.store.proxy_pools.retain(|p| p.id != resolved_id);
         }
+        if let Some(old_del) = prev_deleted_ts {
+          locked.store.settings.deleted_proxy_pools.insert(resolved_id.clone(), old_del);
+        }
         locked.store.settings.relay_proxy.enable_ipv6 = prev_enable_ipv6;
-        for (pid, uuid, old_pool_id, old_node_id, old_proxy_url, old_tz) in prev_account_bindings {
+        for (pid, uuid, old_pool_id, old_node_id, old_proxy_url, old_tz, old_proxy_ts) in prev_account_bindings {
           if let Some(acc) = locked
             .store
             .accounts
@@ -1587,6 +1617,7 @@ impl SessionManager {
             acc.proxy_pool_node_id = old_node_id;
             acc.proxy_url = old_proxy_url;
             acc.timezone = old_tz;
+            acc.proxy_updated_at_ms = old_proxy_ts;
           }
         }
         locked.persist_or_notify(MessageWrites::Unchanged);
@@ -1596,13 +1627,40 @@ impl SessionManager {
       self.emit_snapshot(app, &rollback_snap);
       return Err(err);
     }
+    self.schedule_auth_cloud_push(app);
     #[cfg(desktop)]
     {
-      let locked = self.inner.lock().await;
-      Self::sync_bound_pool_routes(&locked.store, &resolved_id);
+      let reopen_target = {
+        let mut locked = self.inner.lock().await;
+        Self::sync_bound_pool_routes(&locked.store, &resolved_id);
+        let target_acc = active_reopen_key.as_ref().and_then(|ak| {
+          locked
+            .store
+            .accounts
+            .iter()
+            .find(|a| a.provider_id == ak.provider_id && a.uuid == ak.uuid)
+            .filter(|a| !Self::uses_native_direct_stage(a))
+            .cloned()
+        });
+        if let Some(account) = target_acc {
+          let next_seq = self.current_seq.fetch_add(1, Ordering::SeqCst) + 1;
+          self.hide_foreground_slot(app, next_seq, &mut locked).await;
+          locked.notice = None;
+          let app_data_dir = locked.app_data_dir.clone();
+          let view_instance_id = self.view_counter.fetch_add(1, Ordering::SeqCst);
+          Some((account, app_data_dir, next_seq, view_instance_id))
+        } else {
+          None
+        }
+      };
+      if let Some((account, app_data_dir, next_seq, view_instance_id)) = reopen_target {
+        return self
+          .open_desktop_session(app, account, app_data_dir, next_seq, view_instance_id, false)
+          .await;
+      }
     }
-    #[cfg(mobile)]
-    let _ = resolved_id;
+    #[cfg(not(desktop))]
+    let _ = (resolved_id, active_reopen_key);
     Ok(snap)
   }
 
@@ -1683,11 +1741,12 @@ impl SessionManager {
   }
 
   pub async fn delete_proxy_pool(
-    &self,
+    self: &Arc<Self>,
     app: &AppHandle,
     pool_id: &str,
   ) -> Result<ManagerSnapshot, String> {
-    let snap = {
+    let del_ts = now_ms();
+    let (desktop_reopen, snap) = {
       let mut locked = self.inner.lock().await;
       let deleted_pool_tz = locked
         .store
@@ -1695,7 +1754,34 @@ impl SessionManager {
         .iter()
         .find(|p| p.id == pool_id)
         .and_then(|p| p.timezone.clone());
+      let evict_urls: Vec<Option<Url>> = locked
+        .store
+        .accounts
+        .iter()
+        .filter(|a| a.proxy_pool_id.as_deref() == Some(pool_id))
+        .map(|a| Self::resolve_account_effective_proxy(&locked.store, a).ok().flatten())
+        .collect();
+      for u in &evict_urls {
+        crate::protocol_client::evict_protocol_http_client(u.as_ref());
+      }
       locked.store.proxy_pools.retain(|p| p.id != pool_id);
+      locked
+        .store
+        .settings
+        .deleted_proxy_pools
+        .insert(pool_id.to_string(), del_ts);
+      if locked.store.settings.deleted_proxy_pools.len() > 200 {
+        let mut by_ts: Vec<(String, u64)> = locked
+          .store
+          .settings
+          .deleted_proxy_pools
+          .iter()
+          .map(|(k, v)| (k.clone(), *v))
+          .collect();
+        by_ts.sort_by(|a, b| b.1.cmp(&a.1));
+        by_ts.truncate(200);
+        locked.store.settings.deleted_proxy_pools = by_ts.into_iter().collect();
+      }
       if locked.store.settings.relay_proxy.pool_id.as_deref() == Some(pool_id) {
         locked.store.settings.relay_proxy.pool_id = None;
         locked.store.settings.relay_proxy.node_id = None;
@@ -1715,6 +1801,7 @@ impl SessionManager {
         if acc.proxy_pool_id.as_deref() == Some(pool_id) {
           acc.proxy_pool_id = None;
           acc.proxy_pool_node_id = None;
+          acc.proxy_updated_at_ms = Some(del_ts);
           if deleted_pool_tz.is_some() && acc.timezone == deleted_pool_tz {
             acc.timezone = None;
           }
@@ -1726,6 +1813,11 @@ impl SessionManager {
       }
       locked.persist_metadata()?;
       self.mark_store_dirty();
+      let active_reopen_key = locked
+        .active_slot
+        .as_ref()
+        .map(|s| s.account_key.clone())
+        .filter(|ak| affected_keys.contains(ak));
       #[cfg(desktop)]
       for key in affected_keys {
         locked.prewarm_failed.remove(&key);
@@ -1733,12 +1825,46 @@ impl SessionManager {
           Self::close_warm_entry(app, entry);
         }
       }
+      #[cfg(desktop)]
+      let desktop_reopen = {
+        let target_acc = active_reopen_key.as_ref().and_then(|ak| {
+          locked
+            .store
+            .accounts
+            .iter()
+            .find(|a| a.provider_id == ak.provider_id && a.uuid == ak.uuid)
+            .filter(|a| !Self::uses_native_direct_stage(a))
+            .cloned()
+        });
+        if let Some(account) = target_acc {
+          let next_seq = self.current_seq.fetch_add(1, Ordering::SeqCst) + 1;
+          self.hide_foreground_slot(app, next_seq, &mut locked).await;
+          locked.notice = None;
+          let app_data_dir = locked.app_data_dir.clone();
+          let view_instance_id = self.view_counter.fetch_add(1, Ordering::SeqCst);
+          Some((account, app_data_dir, next_seq, view_instance_id))
+        } else {
+          None
+        }
+      };
       #[cfg(not(desktop))]
-      let _ = app;
-      Self::snapshot_from_locked(&locked)
+      let desktop_reopen: Option<()> = {
+        let _ = (app, active_reopen_key);
+        None
+      };
+      (desktop_reopen, Self::snapshot_from_locked(&locked))
     };
 
     let _ = self.sync_singbox_runtime(app).await;
+    self.schedule_auth_cloud_push(app);
+    #[cfg(desktop)]
+    if let Some((account, app_data_dir, next_seq, view_instance_id)) = desktop_reopen {
+      return self
+        .open_desktop_session(app, account, app_data_dir, next_seq, view_instance_id, false)
+        .await;
+    }
+    #[cfg(not(desktop))]
+    let _ = desktop_reopen;
     Ok(snap)
   }
 

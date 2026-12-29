@@ -198,6 +198,7 @@ impl SessionManager {
       prompt_templates,
       notes,
       proxy_pools,
+      deleted_proxy_pools,
       provider_order,
       app_config,
     ) = {
@@ -389,6 +390,11 @@ impl SessionManager {
       } else {
         None
       };
+      let deleted_proxy_pools = if effective_include_proxy {
+        locked.store.settings.deleted_proxy_pools.clone()
+      } else {
+        std::collections::BTreeMap::new()
+      };
       (
         accounts,
         group_chats,
@@ -398,6 +404,7 @@ impl SessionManager {
         locked.store.prompt_templates.clone(),
         locked.store.notes.clone(),
         proxy_pools,
+        deleted_proxy_pools,
         locked.store.settings.provider_order.clone(),
         app_config,
       )
@@ -577,6 +584,7 @@ impl SessionManager {
       prompt_templates,
       notes,
       proxy_pools,
+      deleted_proxy_pools,
       provider_order,
       app_config,
     };
@@ -640,7 +648,20 @@ impl SessionManager {
     include_proxy: bool,
     include_full_config: bool,
   ) -> Result<ImportSyncBundleResponse, String> {
-    let include_proxy = include_proxy || include_full_config;
+    let platform_class = |raw: &str| -> &'static str {
+      match raw.trim().to_ascii_lowercase().as_str() {
+        "android" | "ios" => "mobile",
+        "windows" | "macos" | "linux" => "desktop",
+        _ => "unknown",
+      }
+    };
+    // 电脑端与手机端按端严格隔离：
+    // 1) 代理池、账号代理绑定、前置代理仅在同端（电脑↔电脑 / 手机↔手机）同步，绝不跨端覆盖；
+    // 2) 账号列表、备注、分组、笔记、群聊、头像保持跨端互通；
+    // 3) 浏览器 Cookie 与 localStorage 同理仅同端同步（Muse 永不跨设备同步）。
+    let is_cross_platform_bundle =
+      platform_class(&payload.source_platform) != platform_class(platform::current_platform_name());
+    let include_proxy = (include_proxy || include_full_config) && !is_cross_platform_bundle;
     let mut added_accounts = 0usize;
     let mut updated_accounts = 0usize;
     let mut merged_groups = 0usize;
@@ -739,11 +760,89 @@ impl SessionManager {
       }
 
       if include_proxy && platform::SUPPORTS_ACCOUNT_PROXY {
+        for (del_id, del_ts) in payload.deleted_proxy_pools {
+          let clean_id = del_id.trim();
+          if clean_id.is_empty() || del_ts == 0 {
+            continue;
+          }
+          let entry = locked
+            .store
+            .settings
+            .deleted_proxy_pools
+            .entry(clean_id.to_string())
+            .or_insert(0);
+          if del_ts > *entry {
+            *entry = del_ts;
+          }
+        }
+        if locked.store.settings.deleted_proxy_pools.len() > 200 {
+          let mut by_ts: Vec<(String, u64)> = locked
+            .store
+            .settings
+            .deleted_proxy_pools
+            .iter()
+            .map(|(k, v)| (k.clone(), *v))
+            .collect();
+          by_ts.sort_by(|a, b| b.1.cmp(&a.1));
+          by_ts.truncate(200);
+          locked.store.settings.deleted_proxy_pools = by_ts.into_iter().collect();
+        }
+
+        let deleted_snapshot = locked.store.settings.deleted_proxy_pools.clone();
+        let mut tombstoned_pool_ids: HashMap<String, u64> = HashMap::new();
+        locked.store.proxy_pools.retain(|p| {
+          if let Some(&del_ts) = deleted_snapshot.get(&p.id) {
+            if del_ts >= p.updated_at_ms {
+              tombstoned_pool_ids.insert(p.id.clone(), del_ts);
+              return false;
+            }
+          }
+          true
+        });
+        if !tombstoned_pool_ids.is_empty() {
+          merged_proxy_pools += tombstoned_pool_ids.len();
+          if let Some(ref relay_pid) = locked.store.settings.relay_proxy.pool_id {
+            if tombstoned_pool_ids.contains_key(relay_pid) {
+              locked.store.settings.relay_proxy.pool_id = None;
+              locked.store.settings.relay_proxy.node_id = None;
+              if locked
+                .store
+                .settings
+                .relay_proxy
+                .manual_url
+                .as_deref()
+                .is_none_or(|s| s.trim().is_empty())
+              {
+                locked.store.settings.relay_proxy.enabled = false;
+              }
+            }
+          }
+          for acc in &mut locked.store.accounts {
+            if let Some(pid) = acc.proxy_pool_id.as_deref() {
+              if let Some(&del_ts) = tombstoned_pool_ids.get(pid) {
+                acc.proxy_pool_id = None;
+                acc.proxy_pool_node_id = None;
+                acc.proxy_updated_at_ms = Some(acc.proxy_updated_at_ms.unwrap_or(0).max(del_ts));
+                proxy_changed_keys.push(AccountKey {
+                  provider_id: acc.provider_id.clone(),
+                  uuid: acc.uuid.clone(),
+                });
+              }
+            }
+          }
+        }
+
         for mut pool in payload.proxy_pools {
           let pool_id = pool.id.trim().to_string();
           let pool_name = pool.name.trim().to_string();
           if pool_id.is_empty() || pool_name.is_empty() {
             continue;
+          }
+          if let Some(&del_ts) = locked.store.settings.deleted_proxy_pools.get(&pool_id) {
+            if del_ts >= pool.updated_at_ms {
+              continue;
+            }
+            locked.store.settings.deleted_proxy_pools.remove(&pool_id);
           }
           pool.id = pool_id;
           pool.name = pool_name;
@@ -850,6 +949,12 @@ impl SessionManager {
         (Some(pid.to_string()), node_id)
       };
 
+      let live_pool_ids: HashSet<String> = locked
+        .store
+        .proxy_pools
+        .iter()
+        .map(|p| p.id.clone())
+        .collect();
       was_authenticated_before_sync = locked
         .store
         .accounts
@@ -1042,28 +1147,71 @@ impl SessionManager {
               existing.proxy_pool_id.clone(),
               existing.proxy_pool_node_id.clone(),
             );
-            if pool_id_valid.is_some() {
-              existing.proxy_pool_id = pool_id_valid;
-              existing.proxy_pool_node_id = pool_node_id_valid;
-              existing.proxy_url = None;
-              existing.proxy_via_relay = false;
-              existing.proxy_relay_url = None;
-              existing.proxy_skip_system_proxy = false;
-            } else if proxy_valid.is_some() {
-              existing.proxy_url = proxy_valid;
-              existing.proxy_via_relay = incoming.proxy_via_relay;
-              existing.proxy_relay_url = if existing.proxy_via_relay {
-                incoming
-                  .proxy_relay_url
-                  .as_deref()
-                  .and_then(|r| crate::singbox_sidecar::normalize_manual_relay_input(r).ok())
+            let incoming_proxy_ts = incoming.proxy_updated_at_ms.unwrap_or(0);
+            let existing_proxy_ts = existing.proxy_updated_at_ms.unwrap_or(0);
+            if incoming_proxy_ts > existing_proxy_ts {
+              if pool_id_valid.is_some() {
+                existing.proxy_pool_id = pool_id_valid;
+                existing.proxy_pool_node_id = pool_node_id_valid;
+                existing.proxy_url = None;
+                existing.proxy_via_relay = false;
+                existing.proxy_relay_url = None;
+                existing.proxy_skip_system_proxy = false;
+              } else if proxy_valid.is_some() {
+                existing.proxy_url = proxy_valid;
+                existing.proxy_via_relay = incoming.proxy_via_relay;
+                existing.proxy_relay_url = if existing.proxy_via_relay {
+                  incoming
+                    .proxy_relay_url
+                    .as_deref()
+                    .and_then(|r| crate::singbox_sidecar::normalize_manual_relay_input(r).ok())
+                } else {
+                  None
+                };
+                existing.proxy_skip_system_proxy =
+                  incoming.proxy_skip_system_proxy && !existing.proxy_via_relay;
+                existing.proxy_pool_id = None;
+                existing.proxy_pool_node_id = None;
               } else {
-                None
-              };
-              existing.proxy_skip_system_proxy =
-                incoming.proxy_skip_system_proxy && !existing.proxy_via_relay;
-              existing.proxy_pool_id = None;
-              existing.proxy_pool_node_id = None;
+                // 远端主动清空了代理/解绑了代理池，同步恢复直连
+                existing.proxy_url = None;
+                existing.proxy_via_relay = false;
+                existing.proxy_relay_url = None;
+                existing.proxy_skip_system_proxy = false;
+                existing.proxy_pool_id = None;
+                existing.proxy_pool_node_id = None;
+              }
+              existing.proxy_updated_at_ms = Some(incoming_proxy_ts);
+            } else if existing_proxy_ts == 0 && incoming_proxy_ts == 0 {
+              if pool_id_valid.is_some() {
+                existing.proxy_pool_id = pool_id_valid;
+                existing.proxy_pool_node_id = pool_node_id_valid;
+                existing.proxy_url = None;
+                existing.proxy_via_relay = false;
+                existing.proxy_relay_url = None;
+                existing.proxy_skip_system_proxy = false;
+              } else if proxy_valid.is_some() {
+                existing.proxy_url = proxy_valid;
+                existing.proxy_via_relay = incoming.proxy_via_relay;
+                existing.proxy_relay_url = if existing.proxy_via_relay {
+                  incoming
+                    .proxy_relay_url
+                    .as_deref()
+                    .and_then(|r| crate::singbox_sidecar::normalize_manual_relay_input(r).ok())
+                } else {
+                  None
+                };
+                existing.proxy_skip_system_proxy =
+                  incoming.proxy_skip_system_proxy && !existing.proxy_via_relay;
+                existing.proxy_pool_id = None;
+                existing.proxy_pool_node_id = None;
+              }
+            }
+            if let Some(ref pid) = existing.proxy_pool_id {
+              if !live_pool_ids.contains(pid) {
+                existing.proxy_pool_id = None;
+                existing.proxy_pool_node_id = None;
+              }
             }
             if existing.proxy_session_nonce.is_none() && incoming.proxy_session_nonce.is_some() {
               existing.proxy_session_nonce = incoming.proxy_session_nonce;
@@ -1624,9 +1772,11 @@ impl SessionManager {
             locked.store.settings.browser_bridge = bb;
             restored_app_config = true;
           }
-          if let Some(rp) = app_cfg.relay_proxy {
-            locked.store.settings.relay_proxy = rp;
-            restored_app_config = true;
+          if !is_cross_platform_bundle {
+            if let Some(rp) = app_cfg.relay_proxy {
+              locked.store.settings.relay_proxy = rp;
+              restored_app_config = true;
+            }
           }
           if let Some(prefs) = app_cfg.preferences {
             let s = &mut locked.store.settings;
@@ -1732,20 +1882,6 @@ impl SessionManager {
           }
         }
       }
-
-      // 区分桌面端（windows/macos/linux）与移动端（android/ios）：
-      // 1) Muse 永不跨设备同步 Cookie 或 localStorage（各端严格独立登录）；
-      // 2) 其他网页账号禁止跨端（电脑 ↔ 手机）混用浏览器 Cookie 与 localStorage，
-      //    仅允许同端（电脑 ↔ 电脑 / 手机 ↔ 手机）同步，Cue OAuth 令牌不受影响。
-      let platform_class = |raw: &str| -> &'static str {
-        match raw.trim().to_ascii_lowercase().as_str() {
-          "android" | "ios" => "mobile",
-          "windows" | "macos" | "linux" => "desktop",
-          _ => "unknown",
-        }
-      };
-      let is_cross_platform_bundle =
-        platform_class(&payload.source_platform) != platform_class(platform::current_platform_name());
 
       let app_data_dir = locked.app_data_dir.clone();
       for acc in &locked.store.accounts {

@@ -3943,8 +3943,108 @@ impl SessionManager {
     provider_id.is_muse()
       || provider_id.is_hark()
       || provider_id.is_gemini()
+      || pid == "gemini"
       || pid == "chatgpt"
       || pid == "copilot"
+  }
+
+  #[cfg(windows)]
+  fn collect_same_proxy_suspend_victims(
+    app: &AppHandle,
+    locked: &mut InnerState,
+    keep_key: &AccountKey,
+  ) -> Vec<(AccountKey, String, u64, Arc<AtomicBool>)> {
+    let target_group = Self::proxy_group_for_key(locked, keep_key);
+    let needs_auth_members = Self::group_needs_auth_members(locked);
+    let victims: Vec<(AccountKey, String, u64, Arc<AtomicBool>)> = locked
+      .warm_pool
+      .iter()
+      .filter(|(k, entry)| {
+        *k != keep_key
+          && !entry.suspended.load(Ordering::SeqCst)
+          && Self::proxy_group_for_key(locked, k) == target_group
+          && locked.active_slot.as_ref().map(|s| &s.account_key) != Some(*k)
+          && locked.in_flight_group_members.get(*k).copied().unwrap_or(0) == 0
+          && !needs_auth_members.contains(*k)
+      })
+      .map(|(k, entry)| {
+        (
+          k.clone(),
+          entry.webview_label.clone(),
+          entry.view_instance_id,
+          Arc::clone(&entry.suspended),
+        )
+      })
+      .collect();
+    if !victims.is_empty() {
+      let victim_keys: Vec<AccountKey> = victims.iter().map(|(k, ..)| k.clone()).collect();
+      locked
+        .desktop_extra_webviews
+        .retain(|(ek, ..)| !victim_keys.contains(ek));
+      for (_, label, _, _) in &victims {
+        locked.invalidate_webview_layout_cache(label);
+        if let Some(wv) = app.get_webview(label) {
+          let _ = wv.hide();
+        }
+      }
+    }
+    victims
+  }
+
+  #[cfg(windows)]
+  fn spawn_same_proxy_suspend_or_evict(
+    self: &Arc<Self>,
+    app: AppHandle,
+    victims: Vec<(AccountKey, String, u64, Arc<AtomicBool>)>,
+  ) {
+    if victims.is_empty() {
+      return;
+    }
+    let mgr = Arc::clone(self);
+    tauri::async_runtime::spawn(async move {
+      for (key, wv_label, vid, suspended_flag) in victims {
+        let Some(wv) = app.get_webview(&wv_label) else {
+          continue;
+        };
+        let still_candidate = {
+          let locked = mgr.inner.lock().await;
+          locked.warm_pool.get(&key).is_some_and(|entry| {
+            entry.view_instance_id == vid
+              && !entry.suspended.load(Ordering::SeqCst)
+              && entry.popup_label.is_none()
+              && locked.active_slot.as_ref().map(|s| &s.account_key) != Some(&key)
+              && !locked.desktop_extra_webviews.iter().any(|(ek, ..)| ek == &key)
+              && locked.in_flight_group_members.get(&key).copied().unwrap_or(0) == 0
+          })
+        };
+        if !still_candidate {
+          continue;
+        }
+        let _ = wv.hide();
+        let ok = platform::try_suspend_windows_webview(&wv).await;
+        let mut locked = mgr.inner.lock().await;
+        let switched_back = !locked.warm_pool.get(&key).is_some_and(|entry| {
+          entry.view_instance_id == vid
+            && entry.popup_label.is_none()
+            && locked.active_slot.as_ref().map(|s| &s.account_key) != Some(&key)
+            && !locked.desktop_extra_webviews.iter().any(|(ek, ..)| ek == &key)
+            && locked.in_flight_group_members.get(&key).copied().unwrap_or(0) == 0
+        });
+        if switched_back {
+          if ok {
+            platform::resume_windows_webview(&wv);
+          }
+          continue;
+        }
+        if ok {
+          // 冻结成功：保留在内存热池中（零 JS 定时器/零后台请求，切回时 <50ms 免重载秒开）
+          suspended_flag.store(true, Ordering::SeqCst);
+        } else if let Some(entry) = locked.warm_pool.remove(&key) {
+          // 若页面因媒体/WebRTC 无法挂起，自动兜底释放，绝不留两个活跃同 IP 页面并发
+          Self::close_warm_entry(&app, entry);
+        }
+      }
+    });
   }
 
   #[cfg(desktop)]
@@ -4141,7 +4241,7 @@ impl SessionManager {
       let isolate_same_proxy = locked.store.settings.isolate_same_proxy_keep_alive;
       let mut closed_any = false;
 
-      // 除用户手动开启同代理隔离外，对 Muse 始终强制执行同出口 IP 去重
+      // 除用户手动开启同代理隔离外，对 Muse 始终强制执行同出口 IP 去重（已 TrySuspend 冻结的页面保留在内存热池供秒切）
       {
         let mut all_entries: Vec<(AccountKey, u64)> = locked
           .warm_pool
@@ -4149,6 +4249,7 @@ impl SessionManager {
           .filter(|(k, entry)| {
             (isolate_same_proxy || k.provider_id.is_muse())
               && entry.paint_ready
+              && !entry.suspended.load(Ordering::SeqCst)
               && locked.active_slot.as_ref().map(|s| &s.account_key) != Some(*k)
               && !locked.desktop_extra_webviews.iter().any(|(ek, ..)| ek == *k)
               && locked.in_flight_group_members.get(*k).copied().unwrap_or(0) == 0
@@ -4158,13 +4259,20 @@ impl SessionManager {
           .collect();
         all_entries.sort_by_key(|(_, last_used)| *last_used);
         let mut group_counts: HashMap<(ProviderId, String), usize> = HashMap::new();
-        for k in locked.warm_pool.keys() {
+        for (k, entry) in &locked.warm_pool {
+          if entry.suspended.load(Ordering::SeqCst) {
+            continue;
+          }
           *group_counts
             .entry(Self::proxy_group_for_key(&locked, k))
             .or_insert(0) += 1;
         }
         if let Some(slot) = &locked.active_slot {
-          if !locked.warm_pool.contains_key(&slot.account_key) {
+          let active_already_counted = locked
+            .warm_pool
+            .get(&slot.account_key)
+            .is_some_and(|e| !e.suspended.load(Ordering::SeqCst));
+          if !active_already_counted {
             *group_counts
               .entry(Self::proxy_group_for_key(&locked, &slot.account_key))
               .or_insert(0) += 1;
@@ -4915,14 +5023,9 @@ impl SessionManager {
         .accounts
         .iter()
         .filter(|a| {
-          let pid = a.provider_id.as_str();
           !a.provider_id.is_external()
-            && !a.provider_id.is_gemini()
             && !a.provider_id.is_dot()
-            && !a.provider_id.is_muse()
-            && !a.provider_id.is_hark()
-            && pid != "chatgpt"
-            && pid != "copilot"
+            && !Self::is_strict_antibot_provider(&a.provider_id)
             && a.auth_state == AuthState::Authenticated
         })
         .filter_map(|a| {

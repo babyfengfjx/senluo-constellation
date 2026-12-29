@@ -2485,8 +2485,29 @@ mod desktop_runtime {
   static RUNTIME_STDERR_LINES: OnceLock<Mutex<std::collections::VecDeque<(std::time::Instant, String)>>> =
     OnceLock::new();
 
+  fn strip_ansi_escapes(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+      if ch == '\u{1b}' {
+        if matches!(chars.peek(), Some('[')) {
+          chars.next();
+          while let Some(c) = chars.next() {
+            if ('@'..='~').contains(&c) {
+              break;
+            }
+          }
+        }
+        continue;
+      }
+      out.push(ch);
+    }
+    out
+  }
+
   fn sanitize_singbox_stderr_line(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
+    let no_ansi = strip_ansi_escapes(raw);
+    let trimmed = no_ansi.trim();
     if trimmed.is_empty() {
       return None;
     }

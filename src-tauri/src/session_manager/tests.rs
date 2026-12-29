@@ -17,6 +17,7 @@
       proxy_pool_id: None,
       proxy_pool_node_id: None,
       proxy_session_nonce: None,
+      proxy_updated_at_ms: None,
       timezone: None,
       avatar_url: None,
       quota_text: None,
