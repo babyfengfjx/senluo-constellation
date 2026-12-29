@@ -160,7 +160,8 @@ impl NativeChromeManager {
 
   #[cfg(windows)]
   fn enum_chrome_hwnds() -> Vec<(isize, u32, i32, i32)> {
-    use windows::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
+    use windows::core::BOOL;
+    use windows::Win32::Foundation::{HWND, LPARAM, RECT};
     use windows::Win32::UI::WindowsAndMessaging::{
       EnumWindows, GetClassNameW, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible,
     };
