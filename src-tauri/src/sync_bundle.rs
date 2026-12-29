@@ -167,8 +167,6 @@ pub struct PlatformSyncProfile {
   pub proxy_pools: Vec<ProxyPool>,
   #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
   pub deleted_proxy_pools: BTreeMap<String, u64>,
-  #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-  pub deleted_accounts: BTreeMap<String, u64>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub relay_proxy: Option<RelayProxyConfig>,
   #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
