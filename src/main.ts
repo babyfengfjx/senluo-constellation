@@ -571,6 +571,20 @@ function resolveAccountPoolSummary(
   };
 }
 
+function renderAccountProxyPoolPillHtml(state: ManagerSnapshot, acc: AccountRecord): string {
+  const poolInfo = resolveAccountPoolSummary(state, acc);
+  if (poolInfo) {
+    const modeLabel = poolInfo.pinnedNodeName ? poolInfo.pinnedNodeName : t("自动容灾");
+    const tip = t("代理池：{0} · {1}", poolInfo.poolName, modeLabel);
+    return `<span class="wx-proxy-pool-pill" title="${escapeHtml(tip)}">${escapeHtml(poolInfo.poolName)}</span>`;
+  }
+  const directProxy = (acc.proxyUrl ?? "").trim();
+  if (directProxy) {
+    return `<span class="wx-proxy-pool-pill is-direct" title="${escapeHtml(directProxy)}">${tHtml("独立代理")}</span>`;
+  }
+  return "";
+}
+
 function resolveProxyPoolTestProviderId(
   selected: AccountKey[],
   fallback: ProviderId,
@@ -8581,6 +8595,7 @@ function renderDesktopChatsTab(state: ManagerSnapshot, query: string): string {
     if (em && em.toLowerCase() !== acc.alias.trim().toLowerCase()) emailParts.push(em);
     if (tfa) emailParts.push(`2FA: ${tfa}`);
     const emailLine = emailParts.join(" · ");
+    const proxyPoolPillHtml = renderAccountProxyPoolPillHtml(state, acc);
     const subOpsHtml = `
       <span class="wx-chat-sub-ops">
         <button class="wx-pin-btn ${pinned ? "pinned" : ""}" data-desktop-pin-id="${escapeHtml(id)}" title="${pinned ? t("取消置顶") : t("置顶会话")}" type="button">${pinned ? t("已置顶") : t("置顶")}</button>
@@ -8628,21 +8643,31 @@ function renderDesktopChatsTab(state: ManagerSnapshot, query: string): string {
               <span class="wx-brand-tag ${lightweight ? "proto" : "web"}">${escapeHtml(localizeProviderShortName(prov))}${lightweight ? t(" ⚡协议") : t(" · 网页")}</span>
               ${proxyWarnBadgeHtml}${ipRiskBadgeHtml}
               ${timeText ? `<span class="wx-chat-time">${escapeHtml(timeText)}</span>` : ""}
-              ${!preview && !emailLine ? subOpsHtml : ""}
+              ${!preview && !emailLine && !proxyPoolPillHtml ? subOpsHtml : ""}
             </div>
             ${
               preview
                 ? `
                   <div class="wx-chat-sub">
                     <span class="wx-chat-preview ${presence.state === "limited" || pageErrInfo.isProxyError ? "limited" : isAlertSub ? "warn" : ""}">${escapeHtml(preview)}</span>
+                    ${!emailLine ? proxyPoolPillHtml : ""}
                     ${subOpsHtml}
                   </div>
-                  ${emailLine ? `<div class="wx-contact-email" title="${escapeHtml(emailLine)}">${escapeHtml(emailLine)}</div>` : ""}
+                  ${
+                    emailLine
+                      ? `<div class="wx-chat-meta-row"><span class="wx-contact-email" style="flex:1;min-width:0;margin-top:0" title="${escapeHtml(emailLine)}">${escapeHtml(emailLine)}</span>${proxyPoolPillHtml}</div>`
+                      : ""
+                  }
                 `
-                : emailLine
+                : emailLine || proxyPoolPillHtml
                   ? `
                     <div class="wx-chat-sub">
-                      <span class="wx-contact-email" style="flex:1;min-width:0;margin-top:0" title="${escapeHtml(emailLine)}">${escapeHtml(emailLine)}</span>
+                      ${
+                        emailLine
+                          ? `<span class="wx-contact-email" style="flex:1;min-width:0;margin-top:0" title="${escapeHtml(emailLine)}">${escapeHtml(emailLine)}</span>`
+                          : `<span style="flex:1;min-width:0"></span>`
+                      }
+                      ${proxyPoolPillHtml}
                       ${subOpsHtml}
                     </div>
                   `
@@ -8866,6 +8891,7 @@ function renderDesktopContactsTab(
             <div class="wx-contact-meta">
               <div class="wx-contact-name-row">
                 <span class="wx-contact-name">${escapeHtml(localizeAccountAlias(acc.alias))}</span>
+                ${renderAccountProxyPoolPillHtml(state, acc)}
               </div>
               ${(() => {
                 const em = resolveAccountEmail(acc);
@@ -18198,6 +18224,7 @@ function renderMobileMessagesTab(state: ManagerSnapshot): string {
     if (mobEm && mobEm.toLowerCase() !== acc.alias.trim().toLowerCase()) mobEmailParts.push(mobEm);
     if (mobTfa) mobEmailParts.push(`2FA: ${mobTfa}`);
     const mobEmailLine = mobEmailParts.join(" · ");
+    const mobProxyPoolPillHtml = renderAccountProxyPoolPillHtml(state, acc);
 
     const latestDirectTs = latestMessageTimestamp(directChat?.messages);
     const timeText = latestDirectTs ? formatShortTime(latestDirectTs) : "";
@@ -18234,7 +18261,7 @@ function renderMobileMessagesTab(state: ManagerSnapshot): string {
               <span class="wx-brand-tag ${lightweight ? "proto" : "web"}">${escapeHtml(localizeProviderShortName(prov))}${lightweight ? t(" ⚡协议") : t(" · 网页")}</span>
               ${timeText ? `<span class="wx-chat-time">${escapeHtml(timeText)}</span>` : ""}
               ${
-                !preview && !mobEmailLine
+                !preview && !mobEmailLine && !mobProxyPoolPillHtml
                   ? `<span class="wx-chat-sub-ops">
                       <button class="wx-pin-btn ${pinned ? "pinned" : ""}" data-desktop-pin-id="${escapeHtml(id)}" title="${pinned ? t("取消置顶") : t("置顶会话")}" type="button">${pinned ? t("已置顶") : t("置顶")}</button>
                       ${presence.state === "offline" ? `<button class="wx-mob-del-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-remove-uuid="${escapeHtml(acc.uuid)}" title="${tHtml("移除该账号")}" type="button">${ICON_TRASH}</button>` : ""}
@@ -18247,17 +18274,27 @@ function renderMobileMessagesTab(state: ManagerSnapshot): string {
                 ? `
                   <div class="wx-chat-sub">
                     <span class="wx-chat-preview ${presence.state === "limited" ? "limited" : isAlertSub ? "warn" : ""}">${escapeHtml(preview)}</span>
+                    ${!mobEmailLine ? mobProxyPoolPillHtml : ""}
                     <span class="wx-chat-sub-ops">
                       <button class="wx-pin-btn ${pinned ? "pinned" : ""}" data-desktop-pin-id="${escapeHtml(id)}" title="${pinned ? t("取消置顶") : t("置顶会话")}" type="button">${pinned ? t("已置顶") : t("置顶")}</button>
                       ${presence.state === "offline" ? `<button class="wx-mob-del-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-remove-uuid="${escapeHtml(acc.uuid)}" title="${tHtml("移除该账号")}" type="button">${ICON_TRASH}</button>` : ""}
                     </span>
                   </div>
-                  ${mobEmailLine ? `<div class="wx-contact-email" title="${escapeHtml(mobEmailLine)}">${escapeHtml(mobEmailLine)}</div>` : ""}
+                  ${
+                    mobEmailLine
+                      ? `<div class="wx-chat-meta-row"><span class="wx-contact-email" style="flex:1;min-width:0;margin-top:0" title="${escapeHtml(mobEmailLine)}">${escapeHtml(mobEmailLine)}</span>${mobProxyPoolPillHtml}</div>`
+                      : ""
+                  }
                 `
-                : mobEmailLine
+                : mobEmailLine || mobProxyPoolPillHtml
                   ? `
                     <div class="wx-chat-sub">
-                      <span class="wx-contact-email" style="flex:1;min-width:0;margin-top:0" title="${escapeHtml(mobEmailLine)}">${escapeHtml(mobEmailLine)}</span>
+                      ${
+                        mobEmailLine
+                          ? `<span class="wx-contact-email" style="flex:1;min-width:0;margin-top:0" title="${escapeHtml(mobEmailLine)}">${escapeHtml(mobEmailLine)}</span>`
+                          : `<span style="flex:1;min-width:0"></span>`
+                      }
+                      ${mobProxyPoolPillHtml}
                       <span class="wx-chat-sub-ops">
                         <button class="wx-pin-btn ${pinned ? "pinned" : ""}" data-desktop-pin-id="${escapeHtml(id)}" title="${pinned ? t("取消置顶") : t("置顶会话")}" type="button">${pinned ? t("已置顶") : t("置顶")}</button>
                         ${presence.state === "offline" ? `<button class="wx-mob-del-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-remove-uuid="${escapeHtml(acc.uuid)}" title="${tHtml("移除该账号")}" type="button">${ICON_TRASH}</button>` : ""}

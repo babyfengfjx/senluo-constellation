@@ -21470,6 +21470,48 @@ html[data-theme="dark"] .pool-warn-hint {
   margin-top: 1px;
 }
 
+.wx-chat-meta-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin-top: 1px;
+}
+
+.wx-proxy-pool-pill {
+  flex: 0 0 auto;
+  max-width: 112px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10.5px;
+  font-weight: 560;
+  line-height: 1.3;
+  padding: 1px 6px;
+  border-radius: 999px;
+  color: #047857;
+  background: rgba(16, 185, 129, 0.13);
+}
+
+.wx-proxy-pool-pill.is-direct {
+  color: #6d28d9;
+  background: rgba(139, 92, 246, 0.13);
+}
+
+:root[data-theme="dark"] .wx-proxy-pool-pill {
+  color: #34d399;
+  background: rgba(16, 185, 129, 0.16);
+}
+
+:root[data-theme="dark"] .wx-proxy-pool-pill.is-direct {
+  color: #c4b5fd;
+  background: rgba(139, 92, 246, 0.18);
+}
+
+.wx-desktop .wx-chat-row:hover .wx-chat-sub > .wx-proxy-pool-pill {
+  display: none;
+}
+
 .wx-drawer-copy-val {
   all: unset;
   box-sizing: border-box;
