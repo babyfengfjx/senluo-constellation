@@ -8561,12 +8561,12 @@ function renderDesktopChatsTab(state: ManagerSnapshot, query: string): string {
     const id = `acc:${acc.providerId}:${acc.uuid}`;
     const pinned = desktopPinnedIds.has(id);
     const isAlertSub = presence.state === "offline" || presence.state === "limited";
-    let preview = lightweight ? t("⚡ 轻量原生对话") : t("网页隔离会话");
+    let preview = "";
     if (pageErrInfo.isProxyError) {
       preview = t("代理异常：{0}", tBackend(pageErrInfo.text));
     } else if (presence.state === "offline") {
       preview = pageErrInfo.text ? tBackend(pageErrInfo.text) : t("登录态失效，请重登");
-    } else if (presence.state === "limited" && !lastDirect) {
+    } else if (presence.state === "limited" && !lastDirect && !sidebarQuota) {
       preview = t("已限额{0}", presence.resetText ? ` · ${presence.resetText}` : "");
     } else if (lastDirect) {
       preview = lastDirect.content.trim()
@@ -8574,9 +8574,19 @@ function renderDesktopChatsTab(state: ManagerSnapshot, query: string): string {
         : t("[附件 {0}]", lastDirect.media?.length ?? 1);
     } else if (!sidebarQuota && acc.quotaText) {
       preview = tBackend(acc.quotaText);
-    } else if (sidebarQuota) {
-      preview = lightweight ? t("点击开始对话") : t("点击打开会话");
     }
+    const em = resolveAccountEmail(acc);
+    const tfa = (acc.twoFactorNote ?? "").trim();
+    const emailParts: string[] = [];
+    if (em && em.toLowerCase() !== acc.alias.trim().toLowerCase()) emailParts.push(em);
+    if (tfa) emailParts.push(`2FA: ${tfa}`);
+    const emailLine = emailParts.join(" · ");
+    const subOpsHtml = `
+      <span class="wx-chat-sub-ops">
+        <button class="wx-pin-btn ${pinned ? "pinned" : ""}" data-desktop-pin-id="${escapeHtml(id)}" title="${pinned ? t("取消置顶") : t("置顶会话")}" type="button">${pinned ? t("已置顶") : t("置顶")}</button>
+        <button class="wx-chat-del-btn ${presence.state === "offline" ? "always-show" : ""}" data-provider-id="${escapeHtml(acc.providerId)}" data-remove-uuid="${escapeHtml(acc.uuid)}" title="${tHtml("移除该账号")}" type="button">${ICON_TRASH}</button>
+      </span>
+    `;
     const ipRiskBadgeHtml = ipRisk
       ? `<span class="ip-risk-badge is-${ipRisk.level}" title="${escapeHtml(ipRisk.tooltip)}">${tHtml("{0}号同IP", ipRisk.count)}</span>`
       : "";
@@ -8618,24 +8628,26 @@ function renderDesktopChatsTab(state: ManagerSnapshot, query: string): string {
               <span class="wx-brand-tag ${lightweight ? "proto" : "web"}">${escapeHtml(localizeProviderShortName(prov))}${lightweight ? t(" ⚡协议") : t(" · 网页")}</span>
               ${proxyWarnBadgeHtml}${ipRiskBadgeHtml}
               ${timeText ? `<span class="wx-chat-time">${escapeHtml(timeText)}</span>` : ""}
+              ${!preview && !emailLine ? subOpsHtml : ""}
             </div>
-            <div class="wx-chat-sub">
-              <span class="wx-chat-preview ${presence.state === "limited" || pageErrInfo.isProxyError ? "limited" : isAlertSub ? "warn" : ""}">${escapeHtml(preview)}</span>
-              <span class="wx-chat-sub-ops">
-                <button class="wx-pin-btn ${pinned ? "pinned" : ""}" data-desktop-pin-id="${escapeHtml(id)}" title="${pinned ? t("取消置顶") : t("置顶会话")}" type="button">${pinned ? t("已置顶") : t("置顶")}</button>
-                <button class="wx-chat-del-btn ${presence.state === "offline" ? "always-show" : ""}" data-provider-id="${escapeHtml(acc.providerId)}" data-remove-uuid="${escapeHtml(acc.uuid)}" title="${tHtml("移除该账号")}" type="button">${ICON_TRASH}</button>
-              </span>
-            </div>
-            ${(() => {
-              const em = resolveAccountEmail(acc);
-              const tfa = (acc.twoFactorNote ?? "").trim();
-              const parts: string[] = [];
-              if (em && em.toLowerCase() !== acc.alias.trim().toLowerCase()) parts.push(em);
-              if (tfa) parts.push(`2FA: ${tfa}`);
-              return parts.length > 0
-                ? `<div class="wx-contact-email" title="${escapeHtml(parts.join(" · "))}">${escapeHtml(parts.join(" · "))}</div>`
-                : "";
-            })()}
+            ${
+              preview
+                ? `
+                  <div class="wx-chat-sub">
+                    <span class="wx-chat-preview ${presence.state === "limited" || pageErrInfo.isProxyError ? "limited" : isAlertSub ? "warn" : ""}">${escapeHtml(preview)}</span>
+                    ${subOpsHtml}
+                  </div>
+                  ${emailLine ? `<div class="wx-contact-email" title="${escapeHtml(emailLine)}">${escapeHtml(emailLine)}</div>` : ""}
+                `
+                : emailLine
+                  ? `
+                    <div class="wx-chat-sub">
+                      <span class="wx-contact-email" style="flex:1;min-width:0;margin-top:0" title="${escapeHtml(emailLine)}">${escapeHtml(emailLine)}</span>
+                      ${subOpsHtml}
+                    </div>
+                  `
+                  : ""
+            }
             ${renderSidebarQuotaStrip(acc, sidebarQuota)}
           </div>
         </div>
@@ -8865,7 +8877,7 @@ function renderDesktopContactsTab(
                   ? `<div class="wx-contact-email" title="${escapeHtml(parts.join(" · "))}">${escapeHtml(parts.join(" · "))}</div>`
                   : "";
               })()}
-              <div class="wx-contact-sub ${presence.state === "limited" ? "limited" : isAlertSub ? "warn" : ""}">${escapeHtml(subParts.join(" · ") || t("点击打开会话"))}</div>
+              ${subParts.length > 0 ? `<div class="wx-contact-sub ${presence.state === "limited" ? "limited" : isAlertSub ? "warn" : ""}">${escapeHtml(subParts.join(" · "))}</div>` : ""}
               ${renderSidebarQuotaStrip(acc, sidebarQuota)}
             </div>
             <div class="wx-row-ops row-ops">
@@ -18161,10 +18173,10 @@ function renderMobileMessagesTab(state: ManagerSnapshot): string {
     const pageError = findAccountPageError(state, acc);
     const isAlertSub = presence.state === "offline" || presence.state === "limited";
     const sidebarQuota = buildSidebarQuotaSummary(acc, presence, quotaState);
-    let preview = lightweight ? t("⚡ 轻量原生对话") : t("网页隔离会话");
+    let preview = "";
     if (presence.state === "offline") {
       preview = pageError ? tBackend(pageError) : t("登录态失效，请重登");
-    } else if (presence.state === "limited" && !lastMsg) {
+    } else if (presence.state === "limited" && !lastMsg && !sidebarQuota) {
       preview = t("已限额{0}", presence.resetText ? ` · ${presence.resetText}` : "");
     } else if (lastMsg) {
       preview =
@@ -18178,9 +18190,13 @@ function renderMobileMessagesTab(state: ManagerSnapshot): string {
                 : t("正在回复…"));
     } else if (!sidebarQuota && acc.quotaText) {
       preview = tBackend(acc.quotaText);
-    } else if (sidebarQuota) {
-      preview = lightweight ? t("点击开始对话") : t("点击打开会话");
     }
+    const mobEm = resolveAccountEmail(acc);
+    const mobTfa = (acc.twoFactorNote ?? "").trim();
+    const mobEmailParts: string[] = [];
+    if (mobEm && mobEm.toLowerCase() !== acc.alias.trim().toLowerCase()) mobEmailParts.push(mobEm);
+    if (mobTfa) mobEmailParts.push(`2FA: ${mobTfa}`);
+    const mobEmailLine = mobEmailParts.join(" · ");
 
     const latestDirectTs = latestMessageTimestamp(directChat?.messages);
     const timeText = latestDirectTs ? formatShortTime(latestDirectTs) : "";
@@ -18216,18 +18232,39 @@ function renderMobileMessagesTab(state: ManagerSnapshot): string {
               ${renderVideoCooldownPillHtml(acc)}
               <span class="wx-brand-tag ${lightweight ? "proto" : "web"}">${escapeHtml(localizeProviderShortName(prov))}${lightweight ? t(" ⚡协议") : t(" · 网页")}</span>
               ${timeText ? `<span class="wx-chat-time">${escapeHtml(timeText)}</span>` : ""}
+              ${
+                !preview && !mobEmailLine
+                  ? `<span class="wx-chat-sub-ops">
+                      <button class="wx-pin-btn ${pinned ? "pinned" : ""}" data-desktop-pin-id="${escapeHtml(id)}" title="${pinned ? t("取消置顶") : t("置顶会话")}" type="button">${pinned ? t("已置顶") : t("置顶")}</button>
+                      ${presence.state === "offline" ? `<button class="wx-mob-del-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-remove-uuid="${escapeHtml(acc.uuid)}" title="${tHtml("移除该账号")}" type="button">${ICON_TRASH}</button>` : ""}
+                    </span>`
+                  : ""
+              }
             </div>
-            <div class="wx-chat-sub">
-              <span class="wx-chat-preview ${presence.state === "limited" ? "limited" : isAlertSub ? "warn" : ""}">${escapeHtml(preview)}</span>
-              <span class="wx-chat-sub-ops">
-                <button class="wx-pin-btn ${pinned ? "pinned" : ""}" data-desktop-pin-id="${escapeHtml(id)}" title="${pinned ? t("取消置顶") : t("置顶会话")}" type="button">${pinned ? t("已置顶") : t("置顶")}</button>
-                ${
-                  presence.state === "offline"
-                    ? `<button class="wx-mob-del-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-remove-uuid="${escapeHtml(acc.uuid)}" title="${tHtml("移除该账号")}" type="button">${ICON_TRASH}</button>`
-                    : ""
-                }
-              </span>
-            </div>
+            ${
+              preview
+                ? `
+                  <div class="wx-chat-sub">
+                    <span class="wx-chat-preview ${presence.state === "limited" ? "limited" : isAlertSub ? "warn" : ""}">${escapeHtml(preview)}</span>
+                    <span class="wx-chat-sub-ops">
+                      <button class="wx-pin-btn ${pinned ? "pinned" : ""}" data-desktop-pin-id="${escapeHtml(id)}" title="${pinned ? t("取消置顶") : t("置顶会话")}" type="button">${pinned ? t("已置顶") : t("置顶")}</button>
+                      ${presence.state === "offline" ? `<button class="wx-mob-del-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-remove-uuid="${escapeHtml(acc.uuid)}" title="${tHtml("移除该账号")}" type="button">${ICON_TRASH}</button>` : ""}
+                    </span>
+                  </div>
+                  ${mobEmailLine ? `<div class="wx-contact-email" title="${escapeHtml(mobEmailLine)}">${escapeHtml(mobEmailLine)}</div>` : ""}
+                `
+                : mobEmailLine
+                  ? `
+                    <div class="wx-chat-sub">
+                      <span class="wx-contact-email" style="flex:1;min-width:0;margin-top:0" title="${escapeHtml(mobEmailLine)}">${escapeHtml(mobEmailLine)}</span>
+                      <span class="wx-chat-sub-ops">
+                        <button class="wx-pin-btn ${pinned ? "pinned" : ""}" data-desktop-pin-id="${escapeHtml(id)}" title="${pinned ? t("取消置顶") : t("置顶会话")}" type="button">${pinned ? t("已置顶") : t("置顶")}</button>
+                        ${presence.state === "offline" ? `<button class="wx-mob-del-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-remove-uuid="${escapeHtml(acc.uuid)}" title="${tHtml("移除该账号")}" type="button">${ICON_TRASH}</button>` : ""}
+                      </span>
+                    </div>
+                  `
+                  : ""
+            }
             ${renderSidebarQuotaStrip(acc, sidebarQuota)}
           </div>
           ${canDragMobChatRow(pinned) ? `<button class="mob-drag-handle" data-mob-chat-drag-id="${escapeHtml(id)}" data-mob-chat-pinned="${pinned ? "1" : "0"}" title="${tHtml("长按拖动排序")}" aria-label="${tHtml("长按拖动排序")}" type="button">${ICON_GRIP_SIX}</button>` : ""}
