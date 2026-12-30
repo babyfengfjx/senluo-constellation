@@ -2308,11 +2308,72 @@ pub(super) const IDENTITY_PROBE_JS: &str = r#"(() => {
       const readStrictAvatar = () => {
         try {
           const bad = /(?:favicon|logo|icon|default[-_]?avatar|placeholder|blank|spinner|loader)/i;
+          const snapEl = (el, sw, sh) => {
+            try {
+              const size = 128;
+              const c = document.createElement('canvas');
+              c.width = size;
+              c.height = size;
+              const ctx = c.getContext('2d');
+              const side = Math.min(sw, sh);
+              const sx = Math.floor((sw - side) / 2);
+              const sy = Math.floor((sh - side) / 2);
+              ctx.drawImage(el, sx, sy, side, side, 0, 0, size, size);
+              const px = ctx.getImageData(0, 0, size, size).data;
+              let visible = 0;
+              const buckets = new Set();
+              for (let i = 0; i < px.length; i += 48) {
+                if (px[i + 3] > 20) {
+                  visible++;
+                  buckets.add(((px[i] >> 5) << 6) | ((px[i + 1] >> 5) << 3) | (px[i + 2] >> 5));
+                  if (visible >= 8 && buckets.size >= 2) break;
+                }
+              }
+              if (visible < 8 || buckets.size < 2) return '';
+              let d = c.toDataURL('image/webp', 0.88);
+              if (!d || d.length < 400) d = c.toDataURL('image/png');
+              if (d && d.startsWith('data:image/') && !d.startsWith('data:image/svg+xml') && d.length >= 400 && d.length < 180000) return d;
+            } catch (_) {}
+            return '';
+          };
+          const pick = (el) => {
+            if (!el || (el.closest && el.closest('.landing-rebus-avatar-slot'))) return '';
+            if (el.tagName === 'VIDEO') {
+              if (el.readyState >= 2 && el.videoWidth >= 24 && el.videoHeight >= 24) {
+                const d = snapEl(el, el.videoWidth, el.videoHeight);
+                if (d) return d;
+              }
+              const p = (el.poster || '').trim();
+              if (p && /^https:\/\//i.test(p) && p.length < 2000 && !bad.test(p)) return p;
+              return '';
+            }
+            if (el.tagName === 'CANVAS') {
+              if (el.width >= 32 && el.height >= 32) return snapEl(el, el.width, el.height);
+              return '';
+            }
+            if (el.tagName === 'IMG' && el.complete && el.naturalWidth >= 24 && el.naturalHeight >= 24) {
+              const u = (el.currentSrc || el.src || '').trim();
+              if (u && bad.test(u)) return '';
+              const d = snapEl(el, el.naturalWidth, el.naturalHeight);
+              if (d) return d;
+              if (u && /^https:\/\//i.test(u) && u.length < 2000) return u;
+            }
+            return '';
+          };
           const sels = [
-            '[data-hatch-avatar-host] img',
-            '[data-hatch-avatar-host] video',
             '[data-hatch-media-owner="avatar-layer"]',
+            '[data-hatch-avatar-host]:not([data-hatch-avatar-host-hidden="true"]) video',
+            '[data-hatch-avatar-host]:not([data-hatch-avatar-host-hidden="true"]) img',
+            '[data-hatch-avatar-host]:not([data-hatch-avatar-host-hidden="true"]) canvas',
+            '[data-hatch-avatar-host] video',
+            '[data-hatch-avatar-host] img',
+            '[data-hatch-avatar-host] canvas',
+            '[data-hatch-avatar-media-static] video',
+            '[data-hatch-avatar-media-static] img',
+            '[class*="hatch-avatar" i] video',
+            '[class*="hatch-avatar" i] img',
             '[data-avatar-parity-side] img',
+            'img[src^="blob:"]',
             'button[aria-label*="Profile" i] img',
             'button[aria-label*="Account" i] img',
             'button[aria-label*="User" i] img',
@@ -2322,13 +2383,16 @@ pub(super) const IDENTITY_PROBE_JS: &str = r#"(() => {
             'img[alt*="avatar" i]'
           ];
           for (const sel of sels) {
-            const list = document.querySelectorAll(sel);
-            for (const el of list) {
-              if (el.closest && el.closest('.landing-rebus-avatar-slot')) continue;
-              const u = (el.tagName === 'VIDEO' ? (el.poster || '') : (el.currentSrc || el.src || '')).trim();
-              if (!u || !/^https:\/\//i.test(u) || u.length >= 2000 || bad.test(u)) continue;
-              if (el.tagName === 'IMG' && (!el.complete || el.naturalWidth < 24 || el.naturalHeight < 24)) continue;
-              return u;
+            for (const el of document.querySelectorAll(sel)) {
+              const got = pick(el);
+              if (got) return got;
+            }
+          }
+          for (const v of document.querySelectorAll('video')) {
+            const r = v.getBoundingClientRect();
+            if (r.width >= 40 && r.width <= 460 && Math.abs(r.width - r.height) <= 64) {
+              const got = pick(v);
+              if (got) return got;
             }
           }
         } catch (_) {}

@@ -4629,7 +4629,7 @@ dependencies = [
 
 [[package]]
 name = "senluo-constellation"
-version = "0.9.46"
+version = "0.9.47"
 dependencies = [
  "aes-gcm",
  "arboard",

@@ -4835,7 +4835,11 @@ function formatCompactSidebarReset(raw: string | null): string {
   if (!/(重置|有效|后|天|小时|分|秒|reset|expire|valid|\d)/i.test(short)) {
     return "";
   }
-  return short.replace(/^约\s*/, "").trim();
+  return short
+    .replace(/^约\s*/, "")
+    .replace(/(\d{1,2}月\d{1,2}日)\s*(?:上午|下午|凌晨|晚上)?\s*\d{1,2}:\d{2}\s*(重置)?/g, "$1$2")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 function buildSidebarQuotaSummary(
@@ -4854,23 +4858,23 @@ function buildSidebarQuotaSummary(
     presence.state === "limited"
       ? "limited"
       : quotaState.status === "extra"
-        ? "extra"
+        ? "limited"
         : quotaState.status === "low" || presence.state === "low"
           ? "low"
           : "normal";
 
-  const resetText = formatCompactSidebarReset(d?.planSubtext ?? null);
+  const resetText =
+    formatCompactSidebarReset(d?.planSubtext ?? null) ||
+    formatCompactSidebarReset(d?.extraSubtext ?? null);
 
   if (tone === "limited") {
-    const limitedLabel =
-      quotaState.label && quotaState.label !== t("用尽") ? quotaState.label : t("已限额");
     return {
       tone: "limited",
       barPct: 100,
-      wideText: limitedLabel,
-      narrowText: t("已限额"),
+      wideText: t("已用 100%"),
+      narrowText: "100%",
       resetText,
-      title: [acc.quotaText ? tBackend(acc.quotaText) : limitedLabel, d?.planSubtext ? tBackend(d.planSubtext) : ""].filter(Boolean).join(" · "),
+      title: [acc.quotaText ? tBackend(acc.quotaText) : t("已用 100%"), d?.planSubtext ? tBackend(d.planSubtext) : ""].filter(Boolean).join(" · "),
     };
   }
 
@@ -4903,37 +4907,11 @@ function buildSidebarQuotaSummary(
       };
     }
 
-    if (quotaState.status === "extra") {
-      const shortExtra = formatShortExtraText(d, quotaState.extraDepleted) || t("用额外");
-      const extraPct =
-        typeof d.extraUsedPercent === "number"
-          ? Math.max(0, Math.min(100, d.extraUsedPercent))
-          : null;
-      return {
-        tone: "extra",
-        // 主套餐基础额度已 100% 用尽进入额外额度：侧边栏进度条固定显示 100% 红色满条，一眼辨识主额度已用完
-        barPct: 100,
-        wideText: shortExtra,
-        narrowText: extraPct !== null ? t("额外 {0}%", extraPct) : t("用额外"),
-        resetText: formatCompactSidebarReset(d.extraSubtext ?? d.planSubtext ?? null),
-        title:
-          [
-            d.extraLabel ? tBackend(d.extraLabel) : "",
-            d.extraValue ? tBackend(d.extraValue) : "",
-            d.extraSubtext ? tBackend(d.extraSubtext) : "",
-          ].filter(Boolean).join(" · ") || shortExtra,
-      };
-    }
-
     if (typeof d.planUsedPercent === "number") {
       const usedPct = Math.max(0, Math.min(100, d.planUsedPercent));
-      const hasUsableExtra =
-        Boolean(d.extraLabel || d.extraValue || d.extraUsedPercent !== null) &&
-        !quotaState.extraDepleted;
-      const baseText = t("已用 {0}%", usedPct);
-      const wideText = hasUsableExtra ? `${baseText} · ${t("+额外")}` : baseText;
+      const wideText = t("已用 {0}%", usedPct);
       return {
-        tone,
+        tone: usedPct >= 100 ? "limited" : tone,
         barPct: usedPct,
         wideText,
         narrowText: `${usedPct}%`,
@@ -4976,34 +4954,21 @@ function buildSidebarQuotaSummary(
 }
 
 function renderSidebarQuotaStrip(acc: AccountRecord, summary: SidebarQuotaSummary | null): string {
-  const vInfo = computeMuseVideoQuotaInfo(acc);
-  const videoTagHtml =
-    vInfo && vInfo.sidebarCompactLabel
-      ? `<span class="wx-quota-video-tag ${vInfo.tone}${vInfo.isIdle ? " is-idle" : ""}" title="${escapeHtml(vInfo.tooltip)}">${escapeHtml(vInfo.sidebarCompactLabel)}</span>`
-      : "";
   if (!summary) {
-    if (!vInfo || (!vInfo.cooling && vInfo.count24h === 0 && vInfo.observedCap === null)) {
-      return "";
-    }
-    return `
-      <div class="wx-quota-strip is-video-only ${vInfo.tone}" data-quota-hover-provider="${escapeHtml(acc.providerId)}" data-quota-hover-uuid="${escapeHtml(acc.uuid)}">
-        ${videoTagHtml || `<span class="wx-quota-text">${escapeHtml(vInfo.stageLabel)}</span>`}
-      </div>
-    `;
+    return "";
   }
   const barHtml =
     summary.barPct !== null
       ? `<span class="wx-quota-bar ${summary.tone}"><i data-bar-pct="${summary.barPct}" style="width:${summary.barPct}%"></i></span>`
       : "";
   const resetHtml = summary.resetText
-    ? `<span class="wx-quota-reset">${escapeHtml(summary.resetText)}</span>`
+    ? `<span class="wx-quota-reset" title="${escapeHtml(summary.resetText)}">${escapeHtml(summary.resetText)}</span>`
     : "";
   return `
     <div class="wx-quota-strip ${summary.tone}" data-quota-hover-provider="${escapeHtml(acc.providerId)}" data-quota-hover-uuid="${escapeHtml(acc.uuid)}">
       ${barHtml}
       <span class="wx-quota-text wx-quota-text-wide">${escapeHtml(summary.wideText)}</span>
       <span class="wx-quota-text wx-quota-text-narrow">${escapeHtml(summary.narrowText)}</span>
-      ${videoTagHtml}
       ${resetHtml}
     </div>
   `;
@@ -7614,7 +7579,7 @@ function renderDesktopTopCapsuleBar(state: ManagerSnapshot): string {
         ${renderAppLogoSvg("glass-topbar-brand-img")}
         <span class="glass-topbar-title">${tHtml("森罗星群")}</span>
         <div class="lg-topbar-nav-chips">
-          <button class="lg-topbar-chip ${desktopTab === "contacts" ? "active" : ""}" data-desktop-tab="contacts" type="button">${tHtml("通讯录")}</button>
+          <button class="lg-topbar-chip ${desktopTab === "contacts" ? "active" : ""}" data-desktop-tab="contacts" type="button">${tHtml("联系人")}</button>
           <button class="lg-topbar-chip ${desktopTab === "pools" ? "active" : ""}" data-desktop-tab="pools" type="button">${tHtml("代理池")}</button>
           <button class="lg-topbar-chip ${desktopTab === "notes" ? "active" : ""}" data-desktop-tab="notes" type="button">${tHtml("笔记本")}</button>
           ${extTabsHtml}
@@ -9878,6 +9843,7 @@ function renderDesktopStageArea(
             ${
               isChromeMode
                 ? `
+                  <button class="wx-hdr-btn" data-provider-id="${escapeHtml(activeAcc.providerId)}" data-refresh-quota-uuid="${escapeHtml(activeAcc.uuid)}" type="button" title="${tHtml("立即刷新当前账号的额度与头像并同步至云端")}">${tHtml("刷额度")}</button>
                   <button class="wx-hdr-btn" data-provider-id="${escapeHtml(activeAcc.providerId)}" data-chrome-detach-uuid="${escapeHtml(activeAcc.uuid)}" data-chrome-detach-next="${chromeDetached ? "0" : "1"}" type="button" title="${chromeDetached ? t("将独立 Chrome 收回贴合到右侧舞台") : t("将右侧 Chrome 弹出为独立大窗口")}">${chromeDetached ? t("收回贴合") : t("弹出独立")}</button>
                   <button class="wx-hdr-btn" data-provider-id="${escapeHtml(activeAcc.providerId)}" data-chrome-restart-uuid="${escapeHtml(activeAcc.uuid)}" type="button" title="${tHtml("重新启动当前账号的独立 Chrome 窗口")}">${tHtml("重启")}</button>
                   <button class="wx-hdr-btn" data-provider-id="${escapeHtml(activeAcc.providerId)}" data-toggle-native-chrome-uuid="${escapeHtml(activeAcc.uuid)}" data-native-chrome-next="0" type="button" title="${tHtml("切换回应用内置 WebView2 隔离模式")}">${tHtml("切回内置")}</button>

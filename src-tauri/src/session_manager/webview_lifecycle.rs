@@ -747,6 +747,85 @@ impl SessionManager {
 
     #[cfg(desktop)]
     {
+      let muse_warm_targets = {
+        let locked = self.inner.lock().await;
+        let auto_approve = locked.store.settings.auto_approve;
+        locked
+          .warm_pool
+          .iter()
+          .filter(|(k, entry)| k.provider_id.is_muse() && entry.alive_flag.load(Ordering::SeqCst))
+          .map(|(k, v)| {
+            let missing_avatar = locked
+              .store
+              .accounts
+              .iter()
+              .find(|a| a.provider_id == k.provider_id && a.uuid == k.uuid)
+              .is_some_and(|a| a.avatar_url.is_none());
+            let was_suspended = v.suspended.load(Ordering::SeqCst);
+            if force && was_suspended {
+              Self::resume_warm_entry_if_needed(app, v, auto_approve);
+            }
+            (k.clone(), v.webview_label.clone(), missing_avatar, was_suspended)
+          })
+          .collect::<Vec<_>>()
+      };
+      if !muse_warm_targets.is_empty() {
+        let mgr_m = Arc::clone(self);
+        let app_m = app.clone();
+        tauri::async_runtime::spawn(async move {
+          const MUSE_QUOTA_OK_INTERVAL_MS: u64 = 60 * 60 * 1000;
+          let mut ran = 0usize;
+          for (key, wv_label, missing_avatar, was_suspended) in muse_warm_targets {
+            let now_ts = now_ms();
+            let due = if force {
+              true
+            } else if was_suspended {
+              false
+            } else {
+              let map = Self::muse_webview_quota_map();
+              let guard = map.lock().unwrap_or_else(|e| e.into_inner());
+              match guard.get(&key.uuid).copied() {
+                None => true,
+                Some((last_ts, last_ok)) => {
+                  let wait_ms = if last_ok && !missing_avatar {
+                    MUSE_QUOTA_OK_INTERVAL_MS
+                  } else {
+                    5 * 60 * 1000
+                  };
+                  now_ts.saturating_sub(last_ts) >= wait_ms
+                }
+              }
+            };
+            if !due {
+              continue;
+            }
+            if ran > 0 {
+              tokio::time::sleep(std::time::Duration::from_millis(1600)).await;
+            } else if force && was_suspended {
+              tokio::time::sleep(std::time::Duration::from_millis(450)).await;
+            }
+            ran += 1;
+            let src = if force { "manual_all" } else { "auto60m" };
+            if let Ok(updated) = mgr_m
+              .sync_muse_webview_quota_and_avatar(
+                &app_m,
+                &key,
+                &wv_label,
+                force || missing_avatar,
+                src,
+              )
+              .await
+            {
+              if updated {
+                if let Ok(mut guard) = Self::muse_webview_quota_map().lock() {
+                  guard.insert(key.uuid.clone(), (now_ms(), true));
+                }
+              }
+            }
+          }
+        });
+      }
+
       let warm_targets = {
         let mut locked = self.inner.lock().await;
         if force {
@@ -5610,12 +5689,9 @@ impl SessionManager {
                 .await;
             });
           }
-          // Muse 网页端原生低频额度与头像同步：仅对当前打开且可见的 Muse 账号，
+          // Muse 网页端原生低频额度与头像同步：对已加载且活跃的 Muse WebView2，
           // 通过页面原生 window.fetch 同源请求每 60 分钟最多读取 1 次额度（零 fetch 篡改、零 TURBOPACK、零后台扫号）
-          if key.provider_id.is_muse() && is_visible && !is_suspended {
-            static LAST_MUSE_WEBVIEW_QUOTA_MS: std::sync::OnceLock<
-              std::sync::Mutex<HashMap<String, (u64, bool)>>,
-            > = std::sync::OnceLock::new();
+          if key.provider_id.is_muse() && !is_suspended {
             const MUSE_QUOTA_OK_INTERVAL_MS: u64 = 60 * 60 * 1000;
             const MUSE_QUOTA_FAIL_COOLDOWN_MS: u64 = 5 * 60 * 1000;
             let now_ts = now_ms();
@@ -5630,8 +5706,7 @@ impl SessionManager {
                 .unwrap_or((false, false))
             };
             let should_sync_quota = {
-              let map = LAST_MUSE_WEBVIEW_QUOTA_MS
-                .get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+              let map = Self::muse_webview_quota_map();
               let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
               let due = match guard.get(&key.uuid).copied() {
                 None => true,
@@ -5670,10 +5745,7 @@ impl SessionManager {
                   .await
                 {
                   if updated {
-                    if let Ok(mut guard) = LAST_MUSE_WEBVIEW_QUOTA_MS
-                      .get_or_init(|| std::sync::Mutex::new(HashMap::new()))
-                      .lock()
-                    {
+                    if let Ok(mut guard) = Self::muse_webview_quota_map().lock() {
                       guard.insert(key_q.uuid.clone(), (now_ms(), true));
                     }
                   }
@@ -6627,6 +6699,14 @@ impl SessionManager {
     (became_authenticated, needs_cookie_check)
   }
 
+  #[cfg(desktop)]
+  fn muse_webview_quota_map() -> &'static std::sync::Mutex<HashMap<String, (u64, bool)>> {
+    static LAST_MUSE_WEBVIEW_QUOTA_MS: std::sync::OnceLock<
+      std::sync::Mutex<HashMap<String, (u64, bool)>>,
+    > = std::sync::OnceLock::new();
+    LAST_MUSE_WEBVIEW_QUOTA_MS.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+  }
+
   fn build_muse_webview_quota_avatar_start_js(
     default_aid: &str,
     capture_avatar: bool,
@@ -6649,48 +6729,109 @@ impl SessionManager {
       if (!wantAvatar) return '';
       try {{
         const bad = /(?:favicon|logo|icon|default[-_]?avatar|placeholder|blank|spinner|loader)/i;
+        const snapshotEl = (el, sw, sh) => {{
+          try {{
+            const size = 128;
+            const c = document.createElement('canvas');
+            c.width = size;
+            c.height = size;
+            const ctx = c.getContext('2d');
+            const side = Math.min(sw, sh);
+            const sx = Math.floor((sw - side) / 2);
+            const sy = Math.floor((sh - side) / 2);
+            ctx.drawImage(el, sx, sy, side, side, 0, 0, size, size);
+            const px = ctx.getImageData(0, 0, size, size).data;
+            let visible = 0;
+            const buckets = new Set();
+            for (let i = 0; i < px.length; i += 48) {{
+              if (px[i + 3] > 20) {{
+                visible++;
+                buckets.add(((px[i] >> 5) << 6) | ((px[i + 1] >> 5) << 3) | (px[i + 2] >> 5));
+                if (visible >= 8 && buckets.size >= 2) break;
+              }}
+            }}
+            if (visible < 8 || buckets.size < 2) return '';
+            let d = c.toDataURL('image/webp', 0.88);
+            if (!d || d.length < 400) d = c.toDataURL('image/png');
+            if (d && d.startsWith('data:image/') && !d.startsWith('data:image/svg+xml') && d.length >= 400 && d.length < 180000) return d;
+          }} catch (_) {{}}
+          return '';
+        }};
+        const extractFromEl = (el) => {{
+          if (!el || (el.closest && el.closest('.landing-rebus-avatar-slot'))) return '';
+          if (el.tagName === 'VIDEO') {{
+            if (el.readyState >= 2 && el.videoWidth >= 24 && el.videoHeight >= 24) {{
+              const d = snapshotEl(el, el.videoWidth, el.videoHeight);
+              if (d) return d;
+            }}
+            const poster = (el.poster || '').trim();
+            if (poster && /^https:\/\//i.test(poster) && poster.length < 2000 && !bad.test(poster)) return poster;
+            return '';
+          }}
+          if (el.tagName === 'CANVAS') {{
+            if (el.width >= 32 && el.height >= 32) {{
+              const d = snapshotEl(el, el.width, el.height);
+              if (d) return d;
+            }}
+            return '';
+          }}
+          if (el.tagName === 'IMG' && el.complete && el.naturalWidth >= 24 && el.naturalHeight >= 24) {{
+            const u = (el.currentSrc || el.src || '').trim();
+            if (u && bad.test(u)) return '';
+            const d = snapshotEl(el, el.naturalWidth, el.naturalHeight);
+            if (d) return d;
+            if (u && /^https:\/\//i.test(u) && u.length < 2000) return u;
+          }}
+          return '';
+        }};
         const sels = [
           '[data-hatch-media-owner="avatar-layer"]',
           '[data-hatch-avatar-host]:not([data-hatch-avatar-host-hidden="true"]) video',
           '[data-hatch-avatar-host]:not([data-hatch-avatar-host-hidden="true"]) img',
+          '[data-hatch-avatar-host]:not([data-hatch-avatar-host-hidden="true"]) canvas',
           '[data-hatch-avatar-host] video',
           '[data-hatch-avatar-host] img',
+          '[data-hatch-avatar-host] canvas',
+          '[data-hatch-avatar-media-static] video',
+          '[data-hatch-avatar-media-static] img',
+          '[class*="hatch-avatar" i] video',
+          '[class*="hatch-avatar" i] img',
           '[data-avatar-parity-side] img',
+          'img[src^="blob:"]',
           'button[aria-label*="Profile" i] img',
           'button[aria-label*="Account" i] img',
+          'button[aria-label*="User" i] img',
           'header [class*="avatar" i] img',
-          '[class*="avatar" i] img'
+          'nav [class*="avatar" i] img',
+          '[class*="avatar" i] img',
+          'img[alt*="avatar" i]'
         ];
         for (const sel of sels) {{
           const list = document.querySelectorAll(sel);
           for (const el of list) {{
-            if (el.closest && el.closest('.landing-rebus-avatar-slot')) continue;
-            if (el.tagName === 'IMG' && el.complete && el.naturalWidth >= 24 && el.naturalHeight >= 24) {{
-              const u = (el.currentSrc || el.src || '').trim();
-              if (u && /^https:\/\//i.test(u) && u.length < 2000 && !bad.test(u)) return u;
-            }}
-            if (el.tagName === 'VIDEO') {{
-              const poster = (el.poster || '').trim();
-              if (poster && /^https:\/\//i.test(poster) && poster.length < 2000 && !bad.test(poster)) return poster;
-              if (el.readyState >= 2 && el.videoWidth >= 24 && el.videoHeight >= 24) {{
-                try {{
-                  const size = 128;
-                  const c = document.createElement('canvas');
-                  c.width = size;
-                  c.height = size;
-                  const ctx = c.getContext('2d');
-                  const sw = el.videoWidth, sh = el.videoHeight;
-                  const side = Math.min(sw, sh);
-                  const sx = Math.floor((sw - side) / 2);
-                  const sy = Math.floor((sh - side) / 2);
-                  ctx.drawImage(el, sx, sy, side, side, 0, 0, size, size);
-                  let d = c.toDataURL('image/webp', 0.88);
-                  if (!d || d.length < 400) d = c.toDataURL('image/png');
-                  if (d && d.startsWith('data:image/') && d.length >= 400 && d.length < 180000) return d;
-                }} catch (_) {{}}
-              }}
-            }}
+            const got = extractFromEl(el);
+            if (got) return got;
           }}
+        }}
+        // 兜底：匹配 Muse 主页/右侧资料卡中的方形角色视频或圆形大头像图
+        for (const v of document.querySelectorAll('video')) {{
+          const r = v.getBoundingClientRect();
+          if (r.width >= 40 && r.width <= 460 && Math.abs(r.width - r.height) <= 64) {{
+            const got = extractFromEl(v);
+            if (got) return got;
+          }}
+        }}
+        for (const img of document.querySelectorAll('img')) {{
+          const r = img.getBoundingClientRect();
+          if (r.width < 36 || r.width > 420 || Math.abs(r.width - r.height) > 36) continue;
+          try {{
+            const br = getComputedStyle(img).borderRadius || '';
+            const pbr = img.parentElement ? (getComputedStyle(img.parentElement).borderRadius || '') : '';
+            const isRound = /50%|9999|999px/i.test(br) || /50%|9999|999px/i.test(pbr);
+            if (!isRound) continue;
+          }} catch (_) {{ continue; }}
+          const got = extractFromEl(img);
+          if (got) return got;
         }}
       }} catch (_) {{}}
       return '';
@@ -6950,7 +7091,7 @@ impl SessionManager {
 
     #[cfg(desktop)]
     {
-      let target_wv = {
+      let (target_wv, resumed_from_suspend) = {
         let locked = self.inner.lock().await;
         if !locked
           .store
@@ -6960,21 +7101,36 @@ impl SessionManager {
         {
           return Err("未找到该账号".to_string());
         }
-        locked.warm_pool.get(&key).and_then(|entry| {
-          if entry.alive_flag.load(Ordering::SeqCst) && !entry.suspended.load(Ordering::SeqCst) {
-            Some(entry.webview_label.clone())
+        let auto_approve = locked.store.settings.auto_approve;
+        if let Some(entry) = locked.warm_pool.get(&key) {
+          if entry.alive_flag.load(Ordering::SeqCst) {
+            let was_suspended = entry.suspended.load(Ordering::SeqCst);
+            if was_suspended {
+              Self::resume_warm_entry_if_needed(app, entry, auto_approve);
+            }
+            (Some(entry.webview_label.clone()), was_suspended)
           } else {
-            None
+            (None, false)
           }
-        })
+        } else {
+          (None, false)
+        }
       };
       let Some(wv_label) = target_wv else {
-        return Err("请先点击进入该账号对话界面，再点「刷新额度与头像」".to_string());
+        return Err("请先切回内置模式打开一次该账号界面，再点「刷额度」（原装 Chrome 模式不做脚本注入以保障零风控）".to_string());
       };
+      if resumed_from_suspend {
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+      }
       if provider_id.is_muse() {
         let ok = self
           .sync_muse_webview_quota_and_avatar(app, &key, &wv_label, true, "manual")
           .await?;
+        if ok {
+          if let Ok(mut guard) = Self::muse_webview_quota_map().lock() {
+            guard.insert(key.uuid.clone(), (now_ms(), true));
+          }
+        }
         let mut locked = self.inner.lock().await;
         locked.notice = Some(if ok {
           "已刷新当前账号额度与头像，并将在 2 秒内同步至云端".to_string()
