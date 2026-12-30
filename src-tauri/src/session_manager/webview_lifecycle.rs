@@ -677,7 +677,14 @@ impl SessionManager {
     #[cfg(not(desktop))]
     {
       let _ = isolate_same_proxy;
-      let (cue_uuids, lw_keys): (Vec<String>, Vec<AccountKey>) = {
+      if force {
+        let mgr_pull = Arc::clone(self);
+        let app_pull = app.clone();
+        tauri::async_runtime::spawn(async move {
+          let _ = mgr_pull.run_cloud_auto_pull_force(&app_pull).await;
+        });
+      }
+      let (cue_uuids, lw_keys, muse_keys): (Vec<String>, Vec<AccountKey>, Vec<(AccountKey, bool)>) = {
         let locked = self.inner.lock().await;
         let cues = locked
           .store
@@ -701,7 +708,22 @@ impl SessionManager {
             uuid: a.uuid.clone(),
           })
           .collect();
-        (cues, lws)
+        let muses = locked
+          .store
+          .accounts
+          .iter()
+          .filter(|a| a.provider_id.is_muse() && a.auth_state == AuthState::Authenticated)
+          .map(|a| {
+            (
+              AccountKey {
+                provider_id: a.provider_id.clone(),
+                uuid: a.uuid.clone(),
+              },
+              a.avatar_url.is_none(),
+            )
+          })
+          .collect();
+        (cues, lws, muses)
       };
       let sem = Arc::new(tokio::sync::Semaphore::new(2));
       for uuid in cue_uuids {
@@ -736,6 +758,33 @@ impl SessionManager {
           tokio::time::sleep(std::time::Duration::from_millis(250)).await;
         });
       }
+      #[cfg(target_os = "android")]
+      if !muse_keys.is_empty() {
+        let mgr_m = Arc::clone(self);
+        let app_m = app.clone();
+        tauri::async_runtime::spawn(async move {
+          for (key, missing_avatar) in muse_keys {
+            if let Ok(ok) = mgr_m
+              .sync_muse_android_webview_quota_and_avatar(
+                &app_m,
+                &key,
+                missing_avatar || force,
+                if force { "android_all" } else { "android_auto" },
+              )
+              .await
+            {
+              if ok {
+                if let Ok(mut guard) = Self::muse_webview_quota_map().lock() {
+                  guard.insert(key.uuid.clone(), (now_ms(), true));
+                }
+              }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+          }
+        });
+      }
+      #[cfg(not(target_os = "android"))]
+      let _ = muse_keys;
       {
         let mgr_q = Arc::clone(self);
         let app_q = app.clone();
@@ -747,6 +796,13 @@ impl SessionManager {
 
     #[cfg(desktop)]
     {
+      if force {
+        let mgr_pull = Arc::clone(self);
+        let app_pull = app.clone();
+        tauri::async_runtime::spawn(async move {
+          let _ = mgr_pull.run_cloud_auto_pull_force(&app_pull).await;
+        });
+      }
       let muse_warm_targets = {
         let locked = self.inner.lock().await;
         let auto_approve = locked.store.settings.auto_approve;
@@ -4707,13 +4763,14 @@ impl SessionManager {
         let parsed_detail = quota_detail_json
           .as_deref()
           .and_then(|s| serde_json::from_str::<QuotaDetail>(s).ok());
+        let detected_key = AccountKey {
+          provider_id: pid.clone(),
+          uuid: norm_uuid.clone(),
+        };
         self
           .apply_detected_metadata(
             app,
-            AccountKey {
-              provider_id: pid,
-              uuid: norm_uuid,
-            },
+            detected_key.clone(),
             view_instance_id,
             if identity.is_empty() { None } else { Some(identity) },
             None,
@@ -4723,6 +4780,66 @@ impl SessionManager {
             parsed_detail,
           )
           .await;
+        // Android 端打开已登录的 Muse 账号时，与桌面端一致每 60 分钟温和读取 1 次真实额度与头像（零后台扫号）
+        #[cfg(target_os = "android")]
+        if detected_key.provider_id.is_muse() {
+          const MUSE_QUOTA_OK_INTERVAL_MS: u64 = 60 * 60 * 1000;
+          const MUSE_QUOTA_FAIL_COOLDOWN_MS: u64 = 5 * 60 * 1000;
+          let now_ts = now_ms();
+          let (missing_quota, missing_avatar) = {
+            let locked = self.inner.lock().await;
+            locked
+              .store
+              .accounts
+              .iter()
+              .find(|a| a.provider_id == detected_key.provider_id && a.uuid == detected_key.uuid)
+              .map(|a| (a.quota_detail.is_none(), a.avatar_url.is_none()))
+              .unwrap_or((false, false))
+          };
+          let should_sync = {
+            let map = Self::muse_webview_quota_map();
+            let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+            let due = match guard.get(&detected_key.uuid).copied() {
+              None => true,
+              Some((last_ts, last_ok)) => {
+                let wait_ms = if last_ok {
+                  if missing_quota || missing_avatar {
+                    MUSE_QUOTA_FAIL_COOLDOWN_MS
+                  } else {
+                    MUSE_QUOTA_OK_INTERVAL_MS
+                  }
+                } else {
+                  MUSE_QUOTA_FAIL_COOLDOWN_MS
+                };
+                now_ts.saturating_sub(last_ts) >= wait_ms
+              }
+            };
+            if due {
+              guard.insert(detected_key.uuid.clone(), (now_ts, false));
+            }
+            due
+          };
+          if should_sync {
+            let mgr_q = Arc::clone(self);
+            let app_q = app.clone();
+            let key_q = detected_key;
+            tauri::async_runtime::spawn(async move {
+              if let Ok(true) = mgr_q
+                .sync_muse_android_webview_quota_and_avatar(
+                  &app_q,
+                  &key_q,
+                  missing_avatar,
+                  "android_auto60m",
+                )
+                .await
+              {
+                if let Ok(mut guard) = Self::muse_webview_quota_map().lock() {
+                  guard.insert(key_q.uuid.clone(), (now_ms(), true));
+                }
+              }
+            });
+          }
+        }
       }
       MobileSessionEvent::SessionFailed {
         switch_seq,
@@ -6400,9 +6517,17 @@ impl SessionManager {
     }
 
     if let Some(detail) = quota_detail_opt {
+      let now_ts = now_ms();
       if target.quota_detail.as_ref() != Some(&detail) {
         target.quota_detail = Some(detail);
-        target.quota_updated_at_ms = Some(now_ms());
+        target.quota_updated_at_ms = Some(now_ts);
+        changed = true;
+      } else if target
+        .quota_updated_at_ms
+        .is_none_or(|ts| now_ts.saturating_sub(ts) >= 5 * 60 * 1000)
+      {
+        // 即使额度数值本身未变（例如持续 100%），也刷新核验时间戳以便同步覆盖另一端旧缓存
+        target.quota_updated_at_ms = Some(now_ts);
         changed = true;
       }
     }
@@ -6699,7 +6824,7 @@ impl SessionManager {
     (became_authenticated, needs_cookie_check)
   }
 
-  #[cfg(desktop)]
+  #[cfg(any(desktop, target_os = "android"))]
   fn muse_webview_quota_map() -> &'static std::sync::Mutex<HashMap<String, (u64, bool)>> {
     static LAST_MUSE_WEBVIEW_QUOTA_MS: std::sync::OnceLock<
       std::sync::Mutex<HashMap<String, (u64, bool)>>,
@@ -7057,6 +7182,87 @@ impl SessionManager {
     }
   }
 
+  #[cfg(target_os = "android")]
+  async fn sync_muse_android_webview_quota_and_avatar(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    key: &AccountKey,
+    capture_avatar: bool,
+    source: &str,
+  ) -> Result<bool, String> {
+    let default_aid = crate::protocol_muse::current_muse_sub_action_id();
+    let start_js = Self::build_muse_webview_quota_avatar_start_js(&default_aid, capture_avatar);
+    let start_res = crate::platform::mobile::eval_background_webview_js(
+      app,
+      key.provider_id.as_str(),
+      &key.uuid,
+      &start_js,
+    )
+    .await;
+    if start_res.is_err() {
+      return Err("请先点开该账号的对话界面，再点击「刷新额度与头像」".to_string());
+    }
+    let read_js = r#"(() => {
+  try {
+    const r = window.__senluoMuseSubTmp;
+    if (!r || !r.done) return '{"done":false}';
+    delete window.__senluoMuseSubTmp;
+    return JSON.stringify(r);
+  } catch (_) {
+    return '{"done":true,"body":"","avatar":"","reason":"read_err"}';
+  }
+})()"#;
+    let mut final_val: Option<serde_json::Value> = None;
+    for _ in 0..8 {
+      tokio::time::sleep(std::time::Duration::from_millis(900)).await;
+      if let Ok(resp) = crate::platform::mobile::eval_background_webview_js(
+        app,
+        key.provider_id.as_str(),
+        &key.uuid,
+        read_js,
+      )
+      .await
+      {
+        if let Some(raw) = resp.result {
+          if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+            if val.get("done").and_then(|v| v.as_bool()).unwrap_or(false) {
+              final_val = Some(val);
+              break;
+            }
+          }
+        }
+      }
+    }
+    let Some(val) = final_val else {
+      return Ok(false);
+    };
+    let (avatar_opt, qt_opt, qp_opt, qd_opt) =
+      self.parse_muse_webview_quota_avatar_result(&val, key, source);
+    if avatar_opt.is_none() && qd_opt.is_none() && qt_opt.is_none() {
+      return Ok(false);
+    }
+    let snap_opt = {
+      let mut locked = self.inner.lock().await;
+      Self::apply_detected_metadata_locked(
+        &mut locked,
+        key,
+        0,
+        None,
+        None,
+        avatar_opt,
+        qt_opt,
+        qp_opt,
+        qd_opt,
+      )
+      .0
+    };
+    if let Some(snap) = snap_opt {
+      self.mark_store_dirty();
+      self.emit_snapshot(app, &snap);
+    }
+    Ok(true)
+  }
+
   pub async fn refresh_account_quota_now(
     self: &Arc<Self>,
     app: &AppHandle,
@@ -7151,74 +7357,12 @@ impl SessionManager {
     #[cfg(target_os = "android")]
     {
       if provider_id.is_muse() {
-        let default_aid = crate::protocol_muse::current_muse_sub_action_id();
-        let start_js = Self::build_muse_webview_quota_avatar_start_js(&default_aid, true);
-        let start_res = crate::platform::mobile::eval_background_webview_js(
-          app,
-          provider_id.as_str(),
-          &uuid,
-          &start_js,
-        )
-        .await;
-        if start_res.is_err() {
-          return Err("请先点开该账号的对话界面，再点击「刷新额度与头像」".to_string());
-        }
-        let read_js = r#"(() => {
-  try {
-    const r = window.__senluoMuseSubTmp;
-    if (!r || !r.done) return '{"done":false}';
-    delete window.__senluoMuseSubTmp;
-    return JSON.stringify(r);
-  } catch (_) {
-    return '{"done":true,"body":"","avatar":"","reason":"read_err"}';
-  }
-})()"#;
-        let mut final_val: Option<serde_json::Value> = None;
-        for _ in 0..8 {
-          tokio::time::sleep(std::time::Duration::from_millis(900)).await;
-          if let Ok(resp) = crate::platform::mobile::eval_background_webview_js(
-            app,
-            provider_id.as_str(),
-            &uuid,
-            read_js,
-          )
-          .await
-          {
-            if let Some(raw) = resp.result {
-              if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
-                if val.get("done").and_then(|v| v.as_bool()).unwrap_or(false) {
-                  final_val = Some(val);
-                  break;
-                }
-              }
-            }
-          }
-        }
-        let mut ok = false;
-        if let Some(val) = final_val {
-          let (avatar_opt, qt_opt, qp_opt, qd_opt) =
-            self.parse_muse_webview_quota_avatar_result(&val, &key, "android_manual");
-          if avatar_opt.is_some() || qd_opt.is_some() || qt_opt.is_some() {
-            let snap_opt = {
-              let mut locked = self.inner.lock().await;
-              Self::apply_detected_metadata_locked(
-                &mut locked,
-                &key,
-                0,
-                None,
-                None,
-                avatar_opt,
-                qt_opt,
-                qp_opt,
-                qd_opt,
-              )
-              .0
-            };
-            if let Some(snap) = snap_opt {
-              self.mark_store_dirty();
-              self.emit_snapshot(app, &snap);
-            }
-            ok = true;
+        let ok = self
+          .sync_muse_android_webview_quota_and_avatar(app, &key, true, "android_manual")
+          .await?;
+        if ok {
+          if let Ok(mut guard) = Self::muse_webview_quota_map().lock() {
+            guard.insert(key.uuid.clone(), (now_ms(), true));
           }
         }
         let mut locked = self.inner.lock().await;

@@ -1532,7 +1532,8 @@ impl SessionManager {
           {
             existing.avatar_url = incoming.avatar_url;
           }
-          // 跨端同步额度信息（PC ↔ 手机保持一致，按最新 quota_updated_at_ms 覆盖或补全缺失额度）
+          // 跨端同步额度信息（PC ↔ 手机保持一致，按最新 quota_updated_at_ms 覆盖、补全缺失额度，
+          // 或在同一重置周期内自动采纳更高消耗百分比，防止旧时间戳的 82% 卡住新 100%）
           let incoming_has_real_quota = incoming.quota_detail.is_some()
             || incoming.quota_text.as_deref().is_some_and(|qt| {
               let t = qt.trim();
@@ -1542,7 +1543,27 @@ impl SessionManager {
             let inc_q_ts = incoming.quota_updated_at_ms.unwrap_or(0);
             let cur_q_ts = existing.quota_updated_at_ms.unwrap_or(0);
             let cur_missing_detail = existing.quota_detail.is_none();
+            let same_cycle_higher_usage = match (&existing.quota_detail, &incoming.quota_detail) {
+              (Some(cur_d), Some(inc_d)) => {
+                let cur_cycle = cur_d.plan_subtext.as_deref().map(str::trim).unwrap_or("");
+                let inc_cycle = inc_d.plan_subtext.as_deref().map(str::trim).unwrap_or("");
+                if !cur_cycle.is_empty() && cur_cycle == inc_cycle {
+                  let eff_pct = |d: &QuotaDetail, fallback: Option<u8>| -> u16 {
+                    if d.extra_used_percent.is_some() || d.plan_used_percent.is_some_and(|p| p >= 100) {
+                      100 + (d.extra_used_percent.unwrap_or(0) as u16)
+                    } else {
+                      d.plan_used_percent.or(fallback).unwrap_or(0) as u16
+                    }
+                  };
+                  eff_pct(inc_d, incoming.quota_percent) > eff_pct(cur_d, existing.quota_percent)
+                } else {
+                  false
+                }
+              }
+              _ => false,
+            };
             if (cur_missing_detail && incoming.quota_detail.is_some())
+              || same_cycle_higher_usage
               || (inc_q_ts > 0 && inc_q_ts >= cur_q_ts)
               || (cur_q_ts == 0 && existing.quota_text.is_none())
             {
@@ -1555,8 +1576,9 @@ impl SessionManager {
               if incoming.quota_percent.is_some() || existing.quota_detail.is_some() {
                 existing.quota_percent = incoming.quota_percent;
               }
-              if inc_q_ts > cur_q_ts {
-                existing.quota_updated_at_ms = Some(inc_q_ts);
+              let next_ts = inc_q_ts.max(cur_q_ts);
+              if next_ts > 0 {
+                existing.quota_updated_at_ms = Some(next_ts);
               }
             }
           }
@@ -3664,6 +3686,19 @@ impl SessionManager {
   }
 
   pub(crate) async fn run_cloud_auto_pull(self: &Arc<Self>, app: &AppHandle, is_startup: bool) -> bool {
+    self.run_cloud_auto_pull_inner(app, is_startup, false).await
+  }
+
+  pub(crate) async fn run_cloud_auto_pull_force(self: &Arc<Self>, app: &AppHandle) -> bool {
+    self.run_cloud_auto_pull_inner(app, false, true).await
+  }
+
+  async fn run_cloud_auto_pull_inner(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    is_startup: bool,
+    force_merge: bool,
+  ) -> bool {
     let cfg = {
       let locked = self.inner.lock().await;
       if !locked.conflicts.is_empty() {
@@ -3674,20 +3709,28 @@ impl SessionManager {
     if !cfg.auto_sync_enabled || cfg.sync_passphrase.trim().len() < 4 {
       return false;
     }
-    if is_startup && !cfg.auto_pull_on_startup {
-      return false;
-    }
-    if !is_startup
-      && !cfg.auto_pull_on_resume
-      && !(cfg.provider == CloudSyncProvider::SelfHosted && cfg.sync_realtime_enabled)
-    {
-      return false;
+    if !force_merge {
+      if is_startup && !cfg.auto_pull_on_startup {
+        return false;
+      }
+      if !is_startup
+        && !cfg.auto_pull_on_resume
+        && !(cfg.provider == CloudSyncProvider::SelfHosted && cfg.sync_realtime_enabled)
+      {
+        return false;
+      }
     }
     let req_cfg = crate::sync_bundle::CloudSyncRequestConfig::from_webdav_config(&cfg);
     if crate::sync_bundle::validate_cloud_sync_request_config(&req_cfg, true).is_err() {
       return false;
     }
-    let prefix = if is_startup { "启动" } else { "恢复" };
+    let prefix = if force_merge {
+      "刷新"
+    } else if is_startup {
+      "启动"
+    } else {
+      "恢复"
+    };
     let Ok(_guard) = self.webdav_sync_lock.try_lock() else {
       return false;
     };
@@ -3744,7 +3787,8 @@ impl SessionManager {
     if effective_auto_include_proxy && !local_missing_pools && !remote_has_shared_pools {
       self.mark_store_dirty();
     }
-    if remote_ts <= cfg.last_remote_exported_at_ms
+    if !force_merge
+      && remote_ts <= cfg.last_remote_exported_at_ms
       && !(effective_auto_include_proxy && local_missing_pools && remote_has_pools)
     {
       self
