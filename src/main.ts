@@ -14719,7 +14719,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
             ${
               selectedPool
                 ? `
-                  <label class="modal-desc" for="modal-proxy-pool-node-select">${tHtml(isBatch ? "池内节点分配（推荐智能均分，避免多号扎堆同 IP）" : "池内指定节点（推荐手动固定，多号可共用）")}</label>
+                  <label class="modal-desc" for="modal-proxy-pool-node-select">${tHtml(isBatch ? "池内节点分配（推荐智能均分，避免多号扎堆同 IP）" : "池内协议/节点模式（多协议同服推荐「池内自动容灾」）")}</label>
                   <div class="proxy-input-row">
                     <select id="modal-proxy-pool-node-select" class="modal-input modal-select" ${saving || proxyTesting ? "disabled" : ""}>
                       ${
@@ -14727,6 +14727,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                           ? `<option value="${BATCH_BALANCED_NODE_ID}" ${accountModal.proxyPoolNodeIdDraft === BATCH_BALANCED_NODE_ID ? "selected" : ""}>${tHtml("✨ 智能均分池内节点（按当前负载最少优先固定分配，共 {0} 个节点）", poolNodeOptions.length)}</option>`
                           : ""
                       }
+                      <option value="" ${!accountModal.proxyPoolNodeIdDraft ? "selected" : ""}>${tHtml("⚡ 池内自动容灾（多协议自动切可用，类似 Hiddify 均衡）")}</option>
                       ${poolNodeOptions
                         .map((opt) => {
                           const cnt = poolNodeUsage.get(opt.id) ?? 0;
@@ -14734,13 +14735,12 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                           return `<option value="${escapeHtml(opt.id)}" ${accountModal.proxyPoolNodeIdDraft === opt.id ? "selected" : ""}>${escapeHtml(opt.label + suffix)}</option>`;
                         })
                         .join("")}
-                      <option value="" ${!accountModal.proxyPoolNodeIdDraft ? "selected" : ""}>${tHtml("自动分配（不建议，节点变动易串 IP）")}</option>
                     </select>
                     ${!creating && hasSessionTemplate ? `<button id="proxy-rotate-session-btn" class="btn mini-test-btn" type="button" ${saving || proxyTesting || proxyRotating ? "disabled" : ""}>${proxyRotating ? t("切换中...") : t("换 IP")}</button>` : ""}
                     <button id="proxy-test-btn" class="btn mini-test-btn" type="button" ${saving || proxyTesting || proxyRotating ? "disabled" : ""}>${proxyTesting ? t("探测中...") : t("测速查IP")}</button>
                   </div>
                   ${isBatchBalancedSelected && balancedPreviewText ? `<div class="pool-balanced-hint">${escapeHtml(balancedPreviewText)}</div>` : ""}
-                  ${showAccountAutoAssignWarn ? `<div class="pool-warn-hint">${tHtml("不建议自动分配，请手动固定节点以防节点变动导致 IP 漂移")}</div>` : ""}
+                  ${showAccountAutoAssignWarn ? `<div class="pool-balanced-hint">${tHtml("⚡ 同池多协议自动容灾：某协议不可用时自动秒切同池其他可用协议，永不回落直连。若同池为同一服务器的多协议，出口 IP 始终保持不变。")}</div>` : ""}
                 `
                 : `
                   <div class="account-proxy-label-row">
@@ -16122,8 +16122,8 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                 ${
                   activeTab === "sub"
                     ? `
-                      <div class="sync-inline-row">
-                        <input id="pool-sub-url-input" class="modal-input" maxlength="2048" placeholder="${tHtml("粘贴机场订阅链接（Clash / Base64）或 vless:// / ss:// 节点链接")}" value="${escapeHtml(ppModal.subUrlDraft)}" autocomplete="off" spellcheck="false" ${busyPool ? "disabled" : ""} />
+                      <div class="sync-inline-row pool-sub-url-row">
+                        <textarea id="pool-sub-url-input" class="modal-input pool-sub-textarea" rows="2" maxlength="8192" placeholder="${tHtml("粘贴 1 个或多个订阅链接（每行 1 个），也可混填 vless:// / hy2:// / tuic:// 节点链接")}" autocomplete="off" spellcheck="false" ${busyPool ? "disabled" : ""}>${escapeHtml(ppModal.subUrlDraft)}</textarea>
                         <button id="pool-sub-fetch-btn" class="btn mini-test-btn" type="button" ${busyPool ? "disabled" : ""}>${subFetching ? t("解析中...") : t("拉取解析")}</button>
                       </div>
                       ${
@@ -16251,6 +16251,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                     ? `
                       <div class="pool-batch-assign-row">
                         <select id="pool-batch-node-select" class="mini-select pool-batch-node-select" ${saving ? "disabled" : ""}>
+                          <option value="" ${ppModal.batchNodeDraft === "" ? "selected" : ""}>${tHtml("⚡ 池内自动容灾（多协议自动切可用）")}</option>
                           ${draftNodeOptions
                             .map(
                               (opt) =>
@@ -16259,14 +16260,14 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                             .join("")}
                         </select>
                         <button id="pool-batch-apply-node-btn" class="mini-link-btn" type="button" ${saving || ppModal.selectedAccounts.length === 0 ? "disabled" : ""}>${tHtml("批量指定")}</button>
-                        <button id="pool-auto-assign-btn" class="mini-link-btn warn" type="button" ${saving || ppModal.selectedAccounts.length === 0 ? "disabled" : ""}>${tHtml("自动分散（不建议）")}</button>
+                        <button id="pool-auto-assign-btn" class="mini-link-btn" type="button" ${saving || ppModal.selectedAccounts.length === 0 ? "disabled" : ""}>${tHtml("⚡ 全设自动容灾")}</button>
                       </div>
                     `
                     : "";
                 const warnHint =
                   (ppModal.autoAssignWarn || (anyAutoAssigned && !ppModal.dynamicRotatingDraft)) &&
                   ppModal.selectedAccounts.length > 0
-                    ? `<div class="pool-warn-hint">${tHtml("不建议自动分配：节点增减可能导致账号 IP 漂移，推荐手动为每个账号固定节点（多号可共用）。")}</div>`
+                    ? `<div class="pool-balanced-hint">${tHtml("⚡ 自动容灾（均衡）模式：池内某协议挂掉时自动秒切其他可用协议，永不回落直连。建议每台服务器建 1 个池放入该机的 VLESS / Hy2 / TUIC 等多协议，切换协议时出口 IP 始终保持不变。")}</div>`
                     : "";
                 const listHtml =
                   poolAccounts.length === 0
@@ -16307,6 +16308,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                                   data-pool-account-node-uuid="${escapeHtml(acc.uuid)}"
                                   ${saving ? "disabled" : ""}
                                 >
+                                  <option value="" ${!selectedNodeId ? "selected" : ""}>${tHtml("⚡ 池内自动容灾（均衡）")}</option>
                                   ${draftNodeOptions
                                     .map((opt) => {
                                       const cnt = nodeAssignCounts.get(opt.id) ?? 0;
@@ -16319,7 +16321,6 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                                       return `<option value="${escapeHtml(opt.id)}" ${selectedNodeId === opt.id ? "selected" : ""}>${escapeHtml(opt.label + mark)}</option>`;
                                     })
                                     .join("")}
-                                  <option value="" ${!selectedNodeId ? "selected" : ""}>${tHtml("自动分配（不建议）")}</option>
                                 </select>
                               `
                               : "";
@@ -16339,7 +16340,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                 return `${batchRow}${warnHint}<div class="pool-account-list">${listHtml}</div>`;
               })()}
               <div class="modal-hint">${tHtml(
-                "已取消自动故障切换：账号固定走所选节点，节点不通时报错拦截不切 IP、不走直连；多账号可手动共用同一节点。",
+                "支持两种模式：①「⚡ 池内自动容灾」自动优选健康协议，某协议挂掉秒切同池其他协议（同服务器多协议不换 IP）；② 指定单个固定节点。所有模式均严禁直连泄漏。",
               )}</div>
             </div>
           </div>
@@ -29835,7 +29836,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         }
       }
     }
-    const defaultBatchNode = targetPool ? (buildPoolNodeOptions(targetPool)[0]?.id ?? "") : "";
+    const defaultBatchNode = "";
     const relayCfg = state.settings.relayProxy;
     await setModal({
       kind: "proxy-pool",
@@ -29964,7 +29965,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
             .filter((a) => a.proxyPoolId === found.id)
             .map((a) => ({ providerId: a.providerId, uuid: a.uuid })),
           accountNodeDraft: nextNodeDraft,
-          batchNodeDraft: buildPoolNodeOptions(found)[0]?.id ?? "",
+          batchNodeDraft: "",
           autoAssignWarn: false,
           sourceTab: defaultProxyPoolSourceTab(found),
           subUrlDraft: found.subscriptionUrl ?? "",
@@ -30025,9 +30026,9 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       });
     });
 
-    document.querySelector<HTMLInputElement>("#pool-sub-url-input")?.addEventListener("input", (ev) => {
+    document.querySelector<HTMLTextAreaElement>("#pool-sub-url-input")?.addEventListener("input", (ev) => {
       if (modal.kind === "proxy-pool") {
-        modal.subUrlDraft = (ev.currentTarget as HTMLInputElement).value;
+        modal.subUrlDraft = (ev.currentTarget as HTMLTextAreaElement).value;
         modal.subError = undefined;
         modal.error = undefined;
       }
@@ -30056,8 +30057,8 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
           invoke<SubscriptionNode[]>("fetch_subscription_nodes", { source }),
           new Promise<never>((_, reject) => {
             timerId = setTimeout(
-              () => reject(new Error(t("拉取订阅超时（30秒），请检查网络或订阅链接"))),
-              30000
+              () => reject(new Error(t("拉取订阅超时（45秒），请检查网络或订阅链接"))),
+              45000
             );
           }),
         ]).finally(() => {
@@ -30237,7 +30238,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     document.querySelector("#pool-select-all-btn")?.addEventListener("click", () => {
       const cur = modal;
       if (cur.kind !== "proxy-pool") return;
-      const defaultNode = cur.batchNodeDraft || getCurrentDraftNodeIds()[0] || "";
+      const defaultNode = cur.batchNodeDraft;
       cur.selectedAccounts = state.accounts.map((a) => {
         const k = proxyHealthKey(a.providerId, a.uuid);
         if (!(k in cur.accountNodeDraft)) {
@@ -30250,7 +30251,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     document.querySelector("#pool-select-unassigned-btn")?.addEventListener("click", () => {
       const cur = modal;
       if (cur.kind !== "proxy-pool") return;
-      const defaultNode = cur.batchNodeDraft || getCurrentDraftNodeIds()[0] || "";
+      const defaultNode = cur.batchNodeDraft;
       cur.selectedAccounts = state.accounts
         .filter((a) => !a.proxyPoolId && !a.proxyUrl)
         .map((a) => {
@@ -30277,23 +30278,23 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       if (modal.kind !== "proxy-pool") return;
       const nodeIds = getCurrentDraftNodeIds();
       const targetNode =
-        modal.batchNodeDraft && nodeIds.includes(modal.batchNodeDraft)
-          ? modal.batchNodeDraft
-          : nodeIds[0] ?? "";
-      if (!targetNode) return;
+        modal.batchNodeDraft === ""
+          ? ""
+          : nodeIds.includes(modal.batchNodeDraft)
+            ? modal.batchNodeDraft
+            : "";
       for (const k of modal.selectedAccounts) {
         modal.accountNodeDraft[proxyHealthKey(k.providerId, k.uuid)] = targetNode;
       }
-      modal.autoAssignWarn = false;
+      modal.autoAssignWarn = targetNode === "";
       render();
     });
     document.querySelector("#pool-auto-assign-btn")?.addEventListener("click", () => {
       const cur = modal;
       if (cur.kind !== "proxy-pool") return;
-      const nodeIds = getCurrentDraftNodeIds();
-      if (nodeIds.length === 0) return;
-      cur.selectedAccounts.forEach((k, idx) => {
-        cur.accountNodeDraft[proxyHealthKey(k.providerId, k.uuid)] = nodeIds[idx % nodeIds.length];
+      cur.batchNodeDraft = "";
+      cur.selectedAccounts.forEach((k) => {
+        cur.accountNodeDraft[proxyHealthKey(k.providerId, k.uuid)] = "";
       });
       cur.autoAssignWarn = true;
       render();
@@ -30327,7 +30328,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
               modal.accountNodeDraft[kStr] =
                 modal.batchNodeDraft && nodeIds.includes(modal.batchNodeDraft)
                   ? modal.batchNodeDraft
-                  : nodeIds[0] ?? "";
+                  : "";
             }
           }
         } else {

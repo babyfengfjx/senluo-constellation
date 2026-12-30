@@ -645,7 +645,7 @@ impl SessionManager {
         .unwrap_or("probe000");
 
       enum PoolProbeResolution {
-        Candidate((String, String, bool, Url)),
+        Candidates((String, bool, Vec<(String, Url)>)),
         TempSubNode {
           pool_name: String,
           node: SubscriptionNode,
@@ -655,7 +655,7 @@ impl SessionManager {
         NeedsRuntimeSync,
       }
 
-      let resolve_candidate = |store: &AccountsStoreFile| -> Result<Option<(String, String, bool, Url)>, String> {
+      let resolve_candidates = |store: &AccountsStoreFile| -> Result<Option<(String, bool, Vec<(String, Url)>)>, String> {
         let acc = store
           .accounts
           .iter()
@@ -671,15 +671,26 @@ impl SessionManager {
           true,
         )?;
         Ok(resolved.map(|(pool_name, candidates, active_idx, pinned, _)| {
-          let (_, node_name, candidate_url) = candidates[active_idx].clone();
-          (pool_name, node_name, pinned, candidate_url)
+          let total = candidates.len();
+          let mut ordered: Vec<(String, Url)> = Vec::with_capacity(total.min(8));
+          if pinned {
+            let (_, node_name, candidate_url) = candidates[active_idx].clone();
+            ordered.push((node_name, candidate_url));
+          } else {
+            for offset in 0..total.min(8) {
+              let idx = (active_idx + offset) % total;
+              let (_, node_name, candidate_url) = candidates[idx].clone();
+              ordered.push((node_name, candidate_url));
+            }
+          }
+          (pool_name, pinned, ordered)
         }))
       };
 
       let first_try = {
         let locked = self.inner.lock().await;
-        if let Some(item) = resolve_candidate(&locked.store)? {
-          PoolProbeResolution::Candidate(item)
+        if let Some(item) = resolve_candidates(&locked.store)? {
+          PoolProbeResolution::Candidates(item)
         } else {
           let pool = locked
             .store
@@ -713,7 +724,7 @@ impl SessionManager {
       };
 
       match first_try {
-        PoolProbeResolution::Candidate(item) => Some(item),
+        PoolProbeResolution::Candidates(item) => Some(item),
         PoolProbeResolution::TempSubNode {
           pool_name,
           node,
@@ -734,7 +745,7 @@ impl SessionManager {
         PoolProbeResolution::NeedsRuntimeSync => {
           self.sync_singbox_runtime(app).await?;
           let locked = self.inner.lock().await;
-          let Some(item) = resolve_candidate(&locked.store)? else {
+          let Some(item) = resolve_candidates(&locked.store)? else {
             return Err("所选代理池内没有可用节点（如已勾选订阅节点请先保存代理池）".to_string());
           };
           Some(item)
@@ -744,112 +755,143 @@ impl SessionManager {
       None
     };
 
-    if let Some((mut pool_name, mut node_name, mut pinned, mut candidate_url)) = pool_probe {
-      let local_host = candidate_url
-        .host_str()
-        .map(|h| h.trim_matches(['[', ']']).to_string());
-      let is_local_candidate = local_host
-        .as_deref()
-        .is_some_and(|h| h == "127.0.0.1" || h == "::1" || h.eq_ignore_ascii_case("localhost"));
-      if is_local_candidate {
-        let local_port = candidate_url.port_or_known_default().unwrap_or(0);
-        let is_managed_singbox = crate::singbox_sidecar::is_managed_local_port(local_port);
-        let connect_host = local_host.as_deref().unwrap_or("127.0.0.1");
-        let port_ready = local_port > 0
-          && tokio::time::timeout(
-            std::time::Duration::from_millis(350),
-            tokio::net::TcpStream::connect((connect_host, local_port)),
-          )
-          .await
-          .is_ok_and(|r| r.is_ok());
-        if is_managed_singbox && (!port_ready || !crate::singbox_sidecar::is_runtime_alive()) {
-          if let Some(pool_id) = clean_pool_id {
-            let _ = self.sync_singbox_runtime(app).await;
-            let probe_uuid = account_uuid
-              .map(str::trim)
-              .filter(|s| !s.is_empty())
-              .unwrap_or("probe000");
-            let locked = self.inner.lock().await;
-            let acc = locked
-              .store
-              .accounts
-              .iter()
-              .find(|a| a.provider_id == provider_id && a.uuid == probe_uuid);
-            if let Ok(Some((p_name, candidates, active_idx, is_pinned, _))) =
-              Self::resolve_account_pool_route_candidates(
-                &locked.store,
-                pool_id,
-                probe_uuid,
-                provider_id.as_str(),
-                acc.map(|a| a.alias.as_str()),
-                acc.and_then(|a| a.proxy_session_nonce.as_deref()),
-                clean_pref_node_id,
-                true,
-              )
-            {
-              let (_, n_name, c_url) = candidates[active_idx].clone();
-              pool_name = p_name;
-              node_name = n_name;
-              pinned = is_pinned;
-              candidate_url = c_url;
+    if let Some((mut pool_name, mut pinned, mut probe_list)) = pool_probe {
+      if let Some((_, first_url)) = probe_list.first() {
+        let local_host = first_url
+          .host_str()
+          .map(|h| h.trim_matches(['[', ']']).to_string());
+        let is_local_candidate = local_host
+          .as_deref()
+          .is_some_and(|h| h == "127.0.0.1" || h == "::1" || h.eq_ignore_ascii_case("localhost"));
+        if is_local_candidate {
+          let local_port = first_url.port_or_known_default().unwrap_or(0);
+          let is_managed_singbox = crate::singbox_sidecar::is_managed_local_port(local_port);
+          let connect_host = local_host.as_deref().unwrap_or("127.0.0.1");
+          let port_ready = local_port > 0
+            && tokio::time::timeout(
+              std::time::Duration::from_millis(350),
+              tokio::net::TcpStream::connect((connect_host, local_port)),
+            )
+            .await
+            .is_ok_and(|r| r.is_ok());
+          if is_managed_singbox && (!port_ready || !crate::singbox_sidecar::is_runtime_alive()) {
+            if let Some(pool_id) = clean_pool_id {
+              let _ = self.sync_singbox_runtime(app).await;
+              let probe_uuid = account_uuid
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("probe000");
+              let locked = self.inner.lock().await;
+              let acc = locked
+                .store
+                .accounts
+                .iter()
+                .find(|a| a.provider_id == provider_id && a.uuid == probe_uuid);
+              if let Ok(Some((p_name, candidates, active_idx, is_pinned, _))) =
+                Self::resolve_account_pool_route_candidates(
+                  &locked.store,
+                  pool_id,
+                  probe_uuid,
+                  provider_id.as_str(),
+                  acc.map(|a| a.alias.as_str()),
+                  acc.and_then(|a| a.proxy_session_nonce.as_deref()),
+                  clean_pref_node_id,
+                  true,
+                )
+              {
+                let total = candidates.len();
+                let mut refreshed = Vec::with_capacity(total.min(8));
+                if is_pinned {
+                  let (_, n_name, c_url) = candidates[active_idx].clone();
+                  refreshed.push((n_name, c_url));
+                } else {
+                  for offset in 0..total.min(8) {
+                    let idx = (active_idx + offset) % total;
+                    let (_, n_name, c_url) = candidates[idx].clone();
+                    refreshed.push((n_name, c_url));
+                  }
+                }
+                pool_name = p_name;
+                pinned = is_pinned;
+                probe_list = refreshed;
+              }
             }
           }
         }
       }
-      let route_tag = format!(
-        "池「{}」· {} ({})",
-        pool_name,
-        node_name,
-        if pinned { "固定" } else { "自动" }
-      );
+
       let target_host = Url::parse(&entry_url)
         .ok()
         .and_then(|u| u.host_str().map(str::to_string))
         .unwrap_or_default();
-      let _ = app.emit_to(
-        "manager",
-        "proxy-test-stage",
-        serde_json::json!({
-          "stage": "landing",
-          "hasRelay": false,
-          "landingLabel": node_name,
-          "targetHost": target_host,
-        }),
-      );
-      let proxy_str = candidate_url.to_string();
-      let mut result = platform::test_account_proxy(&entry_url, &proxy_str).await?;
-      let exit_info = if result.ok {
+      let mut last_err: Option<String> = None;
+      let total_tries = probe_list.len();
+      for (idx, (node_name, candidate_url)) in probe_list.into_iter().enumerate() {
+        let route_tag = format!(
+          "池「{}」· {} ({})",
+          pool_name,
+          node_name,
+          if pinned { "固定" } else { "自动容灾" }
+        );
         let _ = app.emit_to(
           "manager",
           "proxy-test-stage",
           serde_json::json!({
-            "stage": "exit_ip",
+            "stage": "landing",
             "hasRelay": false,
             "landingLabel": node_name,
             "targetHost": target_host,
-            "latencyMs": result.latency_ms,
           }),
         );
-        platform::probe_proxy_exit_ip(&proxy_str).await
-      } else {
-        None
-      };
-      result.landing_label = Some(node_name.clone());
-      result.route_label = Some(route_tag.clone());
-      if let Some((ip, loc)) = exit_info {
-        let loc_part = loc
-          .as_ref()
-          .map(|l| format!(" ({l})"))
-          .unwrap_or_default();
-        result.exit_ip = Some(ip.clone());
-        result.exit_location = loc;
-        result.message = format!("{route_tag} · {} · 出口 IP {ip}{loc_part}", result.message);
-      } else if result.ok {
-        result.message = format!("{route_tag} · {} · 出口 IP 获取超时", result.message);
-      } else {
-        result.message = format!("{route_tag} · {}", result.message);
+        let proxy_str = candidate_url.to_string();
+        let probe_res = platform::test_account_proxy(&entry_url, &proxy_str).await;
+        match probe_res {
+          Ok(mut result) => {
+            if result.ok || idx + 1 >= total_tries {
+              let exit_info = if result.ok {
+                let _ = app.emit_to(
+                  "manager",
+                  "proxy-test-stage",
+                  serde_json::json!({
+                    "stage": "exit_ip",
+                    "hasRelay": false,
+                    "landingLabel": node_name,
+                    "targetHost": target_host,
+                    "latencyMs": result.latency_ms,
+                  }),
+                );
+                platform::probe_proxy_exit_ip(&proxy_str).await
+              } else {
+                None
+              };
+              result.landing_label = Some(node_name.clone());
+              result.route_label = Some(route_tag.clone());
+              if let Some((ip, loc)) = exit_info {
+                let loc_part = loc
+                  .as_ref()
+                  .map(|l| format!(" ({l})"))
+                  .unwrap_or_default();
+                result.exit_ip = Some(ip.clone());
+                result.exit_location = loc;
+                result.message = format!("{route_tag} · {} · 出口 IP {ip}{loc_part}", result.message);
+              } else if result.ok {
+                result.message = format!("{route_tag} · {} · 出口 IP 获取超时", result.message);
+              } else {
+                result.message = format!("{route_tag} · {}", result.message);
+              }
+              return Ok(result);
+            }
+            last_err = Some(format!("{route_tag} · {}", result.message));
+          }
+          Err(err) => {
+            if idx + 1 >= total_tries {
+              return Err(format!("{route_tag} · {err}"));
+            }
+            last_err = Some(format!("{route_tag} · {err}"));
+          }
+        }
       }
-      return Ok(result);
+      return Err(last_err.unwrap_or_else(|| "代理池内没有可用节点".to_string()));
     }
 
     let (resolved, probe_session_nonce) = {

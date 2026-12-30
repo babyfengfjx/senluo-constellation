@@ -203,10 +203,12 @@ impl PoolRouteState {
     if len == 0 {
       return Vec::new();
     }
-    if !self.dynamic_rotating || self.manual_pinned {
+    // 1) 手动固定单个节点：严格只走该节点，不做切换
+    if self.manual_pinned {
       let idx = self.pinned_index.min(len - 1);
       return vec![idx];
     }
+    // 2) 动态轮换模式：按连接轮询；3) 池内自动容灾（均衡）模式：优先粘滞当前健康协议，失败时秒切同池其他可用协议
     let start = if self.dynamic_rotating && len > 1 {
       let cur = self.rr_cursor % len;
       self.rr_cursor = self.rr_cursor.wrapping_add(1);
@@ -221,6 +223,12 @@ impl PoolRouteState {
         out.push(idx);
       }
     }
+    // 若池内全部协议短时同时进入冷却（例如本地网络闪断），兜底放行全量候选以立即自愈（仍严禁直连）
+    if out.is_empty() {
+      for offset in 0..len {
+        out.push((start + offset) % len);
+      }
+    }
     out
   }
 
@@ -228,6 +236,10 @@ impl PoolRouteState {
     if idx < self.proxies.len() {
       self.fail_counts[idx] = 0;
       self.cooldown_until[idx] = None;
+      // 池内自动容灾模式下，一旦备用协议接管成功，立即提升为当前粘滞主协议，后续请求 0 延迟直走健康协议
+      if !self.manual_pinned && !self.dynamic_rotating {
+        self.pinned_index = idx;
+      }
     }
   }
 
@@ -235,7 +247,7 @@ impl PoolRouteState {
     let len = self.proxies.len();
     if idx < len {
       self.fail_counts[idx] = self.fail_counts[idx].saturating_add(1);
-      if self.dynamic_rotating && self.fail_counts[idx] >= POOL_FAIL_THRESHOLD {
+      if !self.manual_pinned && self.fail_counts[idx] >= POOL_FAIL_THRESHOLD {
         self.cooldown_until[idx] = Some(Instant::now() + POOL_COOLDOWN);
       }
     }
@@ -2013,7 +2025,7 @@ async fn handle_pool_client(mut client: TcpStream, state: Arc<RwLock<PoolRouteSt
     return Err("代理池内所有节点均不可用，已拦截直连".to_string());
   }
 
-  let capped_candidates: Vec<usize> = candidates.into_iter().take(4).collect();
+  let capped_candidates: Vec<usize> = candidates.into_iter().take(8).collect();
   let total_candidates = capped_candidates.len();
   for (pos, idx) in capped_candidates.into_iter().enumerate() {
     let Some(upstream) = proxies_snapshot.get(idx) else {

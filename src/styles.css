@@ -12765,6 +12765,21 @@ body.wx-col-resizing * {
   opacity: 0.92;
 }
 
+.pool-sub-url-row {
+  align-items: flex-start;
+}
+
+.pool-sub-textarea {
+  min-height: 52px;
+  max-height: 120px;
+  resize: vertical;
+  line-height: 1.45;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12px;
+  padding-top: 7px;
+  padding-bottom: 7px;
+}
+
 .pool-sub-filter-row {
   align-items: center;
   flex-wrap: wrap;

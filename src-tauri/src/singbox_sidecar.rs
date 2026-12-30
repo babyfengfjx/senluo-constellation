@@ -1498,57 +1498,138 @@ async fn race_subscription_fetch(
   }
 }
 
+async fn fetch_single_subscription_url(url: &str) -> Result<Vec<SubscriptionNode>, String> {
+  tokio::time::timeout(Duration::from_secs(45), async {
+    let mut first_err: Option<String> = None;
+    for ua in SUBSCRIPTION_USER_AGENTS {
+      match tokio::time::timeout(
+        Duration::from_secs(5),
+        race_subscription_fetch(url, ua),
+      )
+      .await
+      {
+        Ok(Ok(nodes)) => return Ok(nodes),
+        Ok(Err(err)) => {
+          if first_err.is_none() {
+            first_err = Some(err);
+          }
+        }
+        Err(_) => {
+          if first_err.is_none() {
+            first_err = Some("拉取订阅超时".to_string());
+          }
+        }
+      }
+    }
+    #[cfg(desktop)]
+    {
+      let fallback_uas = [
+        "clash.meta/1.19.15",
+        "Shadowrocket/2650 CFNetwork/3826.500.131 Darwin/24.5.0",
+      ];
+      for ua in fallback_uas {
+        if let Ok(Ok(nodes)) = tokio::time::timeout(
+          Duration::from_secs(6),
+          fetch_via_system_curl(url, ua),
+        )
+        .await
+        {
+          return Ok(nodes);
+        }
+      }
+    }
+    Err(first_err.unwrap_or_else(|| "拉取订阅失败".to_string()))
+  })
+  .await
+  .unwrap_or_else(|_| Err("拉取订阅超时，请检查网络连接或代理设置".to_string()))
+}
+
 pub async fn fetch_subscription_nodes(source: &str) -> Result<Vec<SubscriptionNode>, String> {
   let trimmed = source.trim();
   if trimmed.is_empty() {
     return Err("请输入订阅链接或节点分享内容".to_string());
   }
-  if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-    return tokio::time::timeout(Duration::from_secs(45), async {
-      let mut first_err: Option<String> = None;
-      for ua in SUBSCRIPTION_USER_AGENTS {
-        match tokio::time::timeout(
-          Duration::from_secs(5),
-          race_subscription_fetch(trimmed, ua),
-        )
-        .await
-        {
-          Ok(Ok(nodes)) => return Ok(nodes),
-          Ok(Err(err)) => {
-            if first_err.is_none() {
-              first_err = Some(err);
-            }
-          }
-          Err(_) => {
-            if first_err.is_none() {
-              first_err = Some("拉取订阅超时".to_string());
-            }
-          }
-        }
+
+  let mut http_urls: Vec<String> = Vec::new();
+  let mut seen_urls: HashSet<String> = HashSet::new();
+  let mut direct_lines: Vec<&str> = Vec::new();
+  for line in trimmed.lines() {
+    let clean = line.trim();
+    if clean.is_empty() || clean.starts_with('#') {
+      continue;
+    }
+    if (clean.starts_with("http://") || clean.starts_with("https://"))
+      && !clean.contains(char::is_whitespace)
+    {
+      if seen_urls.insert(clean.to_string()) && http_urls.len() < 16 {
+        http_urls.push(clean.to_string());
       }
-      #[cfg(desktop)]
-      {
-        let fallback_uas = [
-          "clash.meta/1.19.15",
-          "Shadowrocket/2650 CFNetwork/3826.500.131 Darwin/24.5.0",
-        ];
-        for ua in fallback_uas {
-          if let Ok(Ok(nodes)) = tokio::time::timeout(
-            Duration::from_secs(6),
-            fetch_via_system_curl(trimmed, ua),
-          )
-          .await
-          {
-            return Ok(nodes);
-          }
-        }
-      }
-      Err(first_err.unwrap_or_else(|| "拉取订阅失败".to_string()))
-    })
-    .await
-    .unwrap_or_else(|_| Err("拉取订阅超时，请检查网络连接或代理设置".to_string()));
+    } else {
+      direct_lines.push(clean);
+    }
   }
-  parse_subscription_content(trimmed)
+
+  if http_urls.is_empty() {
+    return parse_subscription_content(trimmed);
+  }
+  if http_urls.len() == 1 && direct_lines.is_empty() {
+    return fetch_single_subscription_url(&http_urls[0]).await;
+  }
+
+  let mut join_set = tokio::task::JoinSet::new();
+  for (idx, url) in http_urls.into_iter().enumerate() {
+    join_set.spawn(async move { (idx, fetch_single_subscription_url(&url).await) });
+  }
+  let mut url_results: Vec<(usize, Result<Vec<SubscriptionNode>, String>)> = Vec::new();
+  while let Some(res) = join_set.join_next().await {
+    if let Ok(item) = res {
+      url_results.push(item);
+    }
+  }
+  url_results.sort_by_key(|(idx, _)| *idx);
+
+  let mut merged: Vec<SubscriptionNode> = Vec::new();
+  let mut seen_ids: HashSet<String> = HashSet::new();
+  let mut first_err: Option<String> = None;
+
+  for (_, res) in url_results {
+    match res {
+      Ok(nodes) => {
+        for n in nodes {
+          if seen_ids.insert(n.id.clone()) {
+            merged.push(n);
+          }
+        }
+      }
+      Err(err) => {
+        if first_err.is_none() {
+          first_err = Some(err);
+        }
+      }
+    }
+  }
+
+  if !direct_lines.is_empty() {
+    match parse_subscription_content(&direct_lines.join("\n")) {
+      Ok(nodes) => {
+        for n in nodes {
+          if seen_ids.insert(n.id.clone()) {
+            merged.push(n);
+          }
+        }
+      }
+      Err(err) => {
+        if first_err.is_none() {
+          first_err = Some(err);
+        }
+      }
+    }
+  }
+
+  if !merged.is_empty() {
+    return Ok(merged);
+  }
+  Err(first_err.unwrap_or_else(|| "拉取订阅失败，未解析到可用节点".to_string()))
 }
 
 #[cfg(any(desktop, test))]
