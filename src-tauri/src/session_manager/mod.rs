@@ -3655,6 +3655,22 @@ impl SessionManager {
       });
     }
 
+    // 代理池订阅自动更新：启动 15 秒后检查一次，之后每 5 分钟检查到期订阅并静默热更新协议
+    {
+      let mgr_sub = Arc::clone(self);
+      let app_sub = app.clone();
+      tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(tokio::time::Duration::from_secs(15)).await;
+        mgr_sub.refresh_due_proxy_pool_subscriptions(&app_sub).await;
+        let mut interval = tokio::time::interval(tokio::time::Duration::from_secs(300));
+        interval.tick().await;
+        loop {
+          interval.tick().await;
+          mgr_sub.refresh_due_proxy_pool_subscriptions(&app_sub).await;
+        }
+      });
+    }
+
     // 禁用 9 分钟常驻 Google RotateCookies 后台轮询，降低 Google 异常会话风控风险
     let _ = (self, app);
 

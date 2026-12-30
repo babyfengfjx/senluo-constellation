@@ -703,6 +703,7 @@ type ModalMode =
       sourceTab: "sub" | "manual";
       subUrlDraft: string;
       subFilterDraft: string;
+      subAutoUpdateMinsDraft: number;
       subNodes: SubscriptionNode[];
       subFetching?: boolean;
       subError?: string;
@@ -16152,6 +16153,33 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                         <textarea id="pool-sub-url-input" class="modal-input pool-sub-textarea" rows="2" maxlength="8192" placeholder="${tHtml("粘贴 1 个或多个订阅链接（每行 1 个），也可混填 vless:// / hy2:// / tuic:// 节点链接")}" autocomplete="off" spellcheck="false" ${busyPool ? "disabled" : ""}>${escapeHtml(ppModal.subUrlDraft)}</textarea>
                         <button id="pool-sub-fetch-btn" class="btn mini-test-btn" type="button" ${busyPool ? "disabled" : ""}>${subFetching ? t("解析中...") : t("拉取解析")}</button>
                       </div>
+                      <div class="sync-inline-row pool-sub-auto-row">
+                        <label class="modal-desc" for="pool-sub-auto-update-select" style="margin:0;white-space:nowrap">${tHtml("自动更新订阅")}</label>
+                        <select id="pool-sub-auto-update-select" class="mini-select" ${busyPool ? "disabled" : ""}>
+                          ${[
+                            { v: 0, label: t("关闭") },
+                            { v: 15, label: t("每 15 分钟") },
+                            { v: 30, label: t("每 30 分钟") },
+                            { v: 60, label: t("每 1 小时（推荐）") },
+                            { v: 360, label: t("每 6 小时") },
+                            { v: 1440, label: t("每 24 小时") },
+                          ]
+                            .map(
+                              (opt) =>
+                                `<option value="${opt.v}" ${ppModal.subAutoUpdateMinsDraft === opt.v ? "selected" : ""}>${escapeHtml(opt.label)}</option>`
+                            )
+                            .join("")}
+                        </select>
+                        <span class="modal-hint" style="margin:0;flex:1;text-align:right">${(() => {
+                          const curPool = ppModal.poolId
+                            ? (state.proxyPools ?? []).find((p) => p.id === ppModal.poolId)
+                            : undefined;
+                          const ts = curPool?.subscriptionUpdatedAtMs;
+                          return ts
+                            ? tHtml("上次同步：{0}", escapeHtml(formatLocalDateTime(ts)))
+                            : tHtml("后台静默同步最新协议，不中断会话");
+                        })()}</span>
+                      </div>
                       ${
                         ppModal.subError
                           ? `<div class="update-error-box pool-sub-error" role="alert">${escapeHtml(tBackend(ppModal.subError))}</div>`
@@ -25638,6 +25666,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
           sourceTab: isSub ? "sub" : "manual",
           subUrlDraft: isSub ? nodeUrl : "",
           subFilterDraft: "",
+          subAutoUpdateMinsDraft: 60,
           subNodes: [],
           relayEnabledDraft: Boolean(relayCfg?.enabled),
           relayPoolIdDraft: relayCfg?.poolId ?? "",
@@ -29896,6 +29925,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       sourceTab: defaultProxyPoolSourceTab(targetPool),
       subUrlDraft: targetPool?.subscriptionUrl ?? "",
       subFilterDraft: targetPool?.nodeFilter ?? "",
+      subAutoUpdateMinsDraft: targetPool?.subscriptionAutoUpdateMins ?? 60,
       subNodes: (targetPool?.subscriptionNodes ?? []).map((n) => ({ ...n })),
       relayEnabledDraft: Boolean(relayCfg?.enabled),
       relayPoolIdDraft: relayCfg?.poolId ?? "",
@@ -30008,6 +30038,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
           sourceTab: defaultProxyPoolSourceTab(found),
           subUrlDraft: found.subscriptionUrl ?? "",
           subFilterDraft: found.nodeFilter ?? "",
+          subAutoUpdateMinsDraft: found.subscriptionAutoUpdateMins ?? 60,
           subNodes: (found.subscriptionNodes ?? []).map((n) => ({ ...n })),
           relayEnabledDraft: modal.relayEnabledDraft,
           relayPoolIdDraft: modal.relayPoolIdDraft,
@@ -30039,6 +30070,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         sourceTab: defaultProxyPoolSourceTab(),
         subUrlDraft: "",
         subFilterDraft: "",
+        subAutoUpdateMinsDraft: 60,
         subNodes: [],
         relayEnabledDraft: modal.relayEnabledDraft,
         relayPoolIdDraft: modal.relayPoolIdDraft,
@@ -30233,6 +30265,14 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         modal.timezoneDraft = (e.currentTarget as HTMLInputElement).value;
       }
     });
+    document
+      .querySelector<HTMLSelectElement>("#pool-sub-auto-update-select")
+      ?.addEventListener("change", (e) => {
+        if (modal.kind === "proxy-pool") {
+          const parsed = Number.parseInt((e.currentTarget as HTMLSelectElement).value, 10);
+          modal.subAutoUpdateMinsDraft = Number.isFinite(parsed) && parsed >= 0 ? parsed : 60;
+        }
+      });
     document
       .querySelector<HTMLInputElement>("#pool-bypass-tun-checkbox")
       ?.addEventListener("change", (e) => {
@@ -35920,6 +35960,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
           nodeFilter: currentModal.subFilterDraft.trim() || null,
           subscriptionNodes:
             currentModal.subNodes.length > 0 ? currentModal.subNodes : null,
+          subscriptionAutoUpdateMins: currentModal.subAutoUpdateMinsDraft,
           bypassTun: currentModal.bypassTunDraft,
           dynamicRotating: currentModal.dynamicRotatingDraft,
           enableIpv6: currentModal.relayEnableIpv6Draft,

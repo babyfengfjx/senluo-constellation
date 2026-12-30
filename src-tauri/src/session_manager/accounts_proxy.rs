@@ -1368,6 +1368,216 @@ impl SessionManager {
     crate::singbox_sidecar::fetch_subscription_nodes(source).await
   }
 
+  /// 后台自动同步到期的代理池订阅：检测到协议/端口/密钥变化时热更新 sing-box 与桥接路由，
+  /// 零中断当前已打开的 WebView / 原装 Chrome 会话，并自动触发云同步推送到其他设备。
+  pub(super) async fn refresh_due_proxy_pool_subscriptions(self: &Arc<Self>, app: &AppHandle) {
+    static SUB_REFRESH_RUNNING: std::sync::atomic::AtomicBool =
+      std::sync::atomic::AtomicBool::new(false);
+    if SUB_REFRESH_RUNNING
+      .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+      .is_err()
+    {
+      return;
+    }
+    struct ResetGuard;
+    impl Drop for ResetGuard {
+      fn drop(&mut self) {
+        SUB_REFRESH_RUNNING.store(false, Ordering::SeqCst);
+      }
+    }
+    let _guard = ResetGuard;
+
+    let now = now_ms();
+    let due_pools: Vec<(String, String, String, Option<String>, Vec<SubscriptionNode>)> = {
+      let locked = self.inner.lock().await;
+      if !locked.conflicts.is_empty() {
+        return;
+      }
+      locked
+        .store
+        .proxy_pools
+        .iter()
+        .filter_map(|p| {
+          if p.subscription_auto_update_mins == 0 {
+            return None;
+          }
+          let sub_url = p.subscription_url.as_deref()?.trim();
+          let has_http = sub_url.lines().any(|line| {
+            let l = line.trim().to_ascii_lowercase();
+            l.starts_with("http://") || l.starts_with("https://")
+          });
+          if !has_http {
+            return None;
+          }
+          let interval_ms = (p.subscription_auto_update_mins as u64).saturating_mul(60_000);
+          let last_ms = p.subscription_updated_at_ms.unwrap_or(0);
+          if now.saturating_sub(last_ms) < interval_ms {
+            return None;
+          }
+          Some((
+            p.id.clone(),
+            p.name.clone(),
+            sub_url.to_string(),
+            p.node_filter.clone(),
+            p.subscription_nodes.clone(),
+          ))
+        })
+        .collect()
+    };
+
+    if due_pools.is_empty() {
+      return;
+    }
+
+    let mut changed_pool_ids: Vec<String> = Vec::new();
+    let mut updated_names: Vec<String> = Vec::new();
+
+    for (pool_id, pool_name, sub_url, node_filter, prev_nodes) in due_pools {
+      let fetched = match crate::singbox_sidecar::fetch_subscription_nodes(&sub_url).await {
+        Ok(nodes) if !nodes.is_empty() => nodes,
+        Ok(_) => {
+          crate::observability::log_event(
+            "WARN",
+            "proxy.sub",
+            &format!("auto-refresh skipped empty subscription pool={pool_name}"),
+          );
+          continue;
+        }
+        Err(err) => {
+          crate::observability::log_event(
+            "WARN",
+            "proxy.sub",
+            &format!("auto-refresh failed pool={pool_name} err={err}"),
+          );
+          continue;
+        }
+      };
+
+      let mut next_nodes = fetched;
+      let filter_terms: Vec<String> = node_filter
+        .as_deref()
+        .unwrap_or("")
+        .split(|c: char| c == '|' || c == ',' || c == '，' || c.is_whitespace())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+      if !filter_terms.is_empty() {
+        for node in &mut next_nodes {
+          let hay = format!(
+            "{} {} {}",
+            node.name.to_ascii_lowercase(),
+            node.protocol.to_ascii_lowercase(),
+            node.server.to_ascii_lowercase()
+          );
+          node.enabled = filter_terms.iter().any(|term| hay.contains(term));
+        }
+        if !next_nodes.iter().any(|n| n.enabled) {
+          for node in &mut next_nodes {
+            node.enabled = true;
+          }
+        }
+      } else {
+        let had_disabled = prev_nodes.iter().any(|n| !n.enabled);
+        let had_enabled = prev_nodes.iter().any(|n| n.enabled);
+        if had_disabled && had_enabled {
+          let disabled_ids: HashSet<&str> = prev_nodes
+            .iter()
+            .filter(|n| !n.enabled)
+            .map(|n| n.id.as_str())
+            .collect();
+          let disabled_names: HashSet<&str> = prev_nodes
+            .iter()
+            .filter(|n| !n.enabled)
+            .map(|n| n.name.as_str())
+            .collect();
+          for node in &mut next_nodes {
+            if disabled_ids.contains(node.id.as_str()) || disabled_names.contains(node.name.as_str()) {
+              node.enabled = false;
+            }
+          }
+          if !next_nodes.iter().any(|n| n.enabled) {
+            for node in &mut next_nodes {
+              node.enabled = true;
+            }
+          }
+        }
+      }
+
+      #[cfg(mobile)]
+      {
+        let enable_ipv6 = self.inner.lock().await.store.settings.relay_proxy.enable_ipv6;
+        if let Err(err) = crate::singbox_sidecar::validate_subscription_nodes(&next_nodes, enable_ipv6).await {
+          crate::observability::log_event(
+            "WARN",
+            "proxy.sub",
+            &format!("auto-refresh validation rejected pool={pool_name} err={err}"),
+          );
+          continue;
+        }
+      }
+
+      let ts = now_ms();
+      let mut pool_changed = false;
+      {
+        let mut locked = self.inner.lock().await;
+        if let Some(existing) = locked.store.proxy_pools.iter_mut().find(|p| p.id == pool_id) {
+          if existing.subscription_url.as_deref().map(str::trim) != Some(sub_url.as_str()) {
+            continue;
+          }
+          existing.subscription_updated_at_ms = Some(ts);
+          if existing.subscription_nodes != next_nodes {
+            existing.subscription_nodes = next_nodes;
+            existing.updated_at_ms = ts;
+            pool_changed = true;
+          }
+        }
+        if pool_changed {
+          let _ = locked.persist_metadata();
+        }
+      }
+
+      if pool_changed {
+        changed_pool_ids.push(pool_id);
+        updated_names.push(pool_name);
+      }
+    }
+
+    if !changed_pool_ids.is_empty() {
+      self.mark_store_dirty();
+      if let Err(err) = self.sync_singbox_runtime(app).await {
+        crate::observability::log_event(
+          "WARN",
+          "proxy.sub",
+          &format!("auto-refresh sing-box reload failed: {err}"),
+        );
+      }
+      let snap = {
+        let locked = self.inner.lock().await;
+        for pid in &changed_pool_ids {
+          Self::sync_bound_pool_routes(&locked.store, pid);
+        }
+        for acc in &locked.store.accounts {
+          if acc
+            .proxy_pool_id
+            .as_deref()
+            .is_some_and(|pid| changed_pool_ids.iter().any(|c| c == pid))
+          {
+            if let Ok(Some(u)) = Self::resolve_account_effective_proxy(&locked.store, acc) {
+              crate::protocol_client::evict_protocol_http_client(Some(&u));
+            }
+          }
+        }
+        Self::snapshot_from_locked(&locked)
+      };
+      self.emit_snapshot(app, &snap);
+      crate::observability::log_event(
+        "INFO",
+        "proxy.sub",
+        &format!("auto-updated pools=[{}]", updated_names.join(", ")),
+      );
+    }
+  }
+
   #[allow(clippy::too_many_arguments)]
   pub async fn save_proxy_pool(
     self: &Arc<Self>,
@@ -1380,6 +1590,7 @@ impl SessionManager {
     subscription_url: Option<&str>,
     node_filter: Option<&str>,
     subscription_nodes: Option<Vec<SubscriptionNode>>,
+    subscription_auto_update_mins: Option<u32>,
     bypass_tun: bool,
     dynamic_rotating: bool,
     enable_ipv6: Option<bool>,
@@ -1474,6 +1685,9 @@ impl SessionManager {
       } else {
         None
       };
+      let resolved_auto_update_mins = subscription_auto_update_mins
+        .unwrap_or_else(|| prev_pool.as_ref().map(|p| p.subscription_auto_update_mins).unwrap_or(60))
+        .min(10_080);
 
       let pool = ProxyPool {
         id: resolved_id.clone(),
@@ -1484,6 +1698,7 @@ impl SessionManager {
         node_filter: clean_filter,
         subscription_nodes: sub_nodes,
         subscription_updated_at_ms: sub_updated_ms,
+        subscription_auto_update_mins: resolved_auto_update_mins,
         bypass_tun,
         dynamic_rotating,
         updated_at_ms: now_ms(),

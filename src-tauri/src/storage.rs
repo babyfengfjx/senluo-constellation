@@ -980,6 +980,10 @@ fn default_proxy_pool_bypass_tun() -> bool {
   true
 }
 
+fn default_proxy_pool_sub_auto_update_mins() -> u32 {
+  60
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProxyPool {
@@ -997,6 +1001,8 @@ pub struct ProxyPool {
   pub subscription_nodes: Vec<SubscriptionNode>,
   #[serde(default)]
   pub subscription_updated_at_ms: Option<u64>,
+  #[serde(default = "default_proxy_pool_sub_auto_update_mins")]
+  pub subscription_auto_update_mins: u32,
   #[serde(default = "default_proxy_pool_bypass_tun")]
   pub bypass_tun: bool,
   #[serde(default)]

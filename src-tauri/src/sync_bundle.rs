@@ -2867,6 +2867,7 @@ mod tests {
         node_filter: None,
         subscription_nodes: Vec::new(),
         subscription_updated_at_ms: None,
+        subscription_auto_update_mins: 60,
         bypass_tun: true,
         dynamic_rotating: false,
         updated_at_ms: 1700000000000,

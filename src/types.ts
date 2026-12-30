@@ -486,6 +486,7 @@ export interface ProxyPool {
   nodeFilter?: string | null;
   subscriptionNodes?: SubscriptionNode[];
   subscriptionUpdatedAtMs?: number | null;
+  subscriptionAutoUpdateMins?: number;
   bypassTun?: boolean;
   dynamicRotating?: boolean;
 }
