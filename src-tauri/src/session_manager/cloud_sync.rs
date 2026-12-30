@@ -619,56 +619,18 @@ impl SessionManager {
       locked.app_data_dir.clone()
     };
 
-    // 三舱分离封装：
-    // - 公共区（top-level）：仅保留账号基础元数据/备注/分组/笔记/群聊/头像及跨端 Cue OAuth 令牌，绝不放浏览器 Cookie 或代理配置；
-    // - desktop / mobile 专属舱：按端物理隔离代理池、删除墓碑、账号代理绑定、前置代理与浏览器 Cookie/localStorage，
-    //   同时原样携带另一端已缓存的专属舱，防止手机推送冲掉电脑备份（反之亦然）。
-    let mut my_account_proxies: std::collections::BTreeMap<
-      String,
-      crate::sync_bundle::AccountProxySyncState,
-    > = std::collections::BTreeMap::new();
-    let mut shared_accounts = accounts;
-    for acc in &mut shared_accounts {
-      let key_str = format!("{}:{}", acc.provider_id.as_str(), acc.uuid);
-      if effective_include_proxy {
-        my_account_proxies.insert(
-          key_str,
-          crate::sync_bundle::AccountProxySyncState {
-            proxy_url: acc.proxy_url.clone(),
-            proxy_via_relay: acc.proxy_via_relay,
-            proxy_relay_url: acc.proxy_relay_url.clone(),
-            proxy_skip_system_proxy: acc.proxy_skip_system_proxy,
-            proxy_pool_id: acc.proxy_pool_id.clone(),
-            proxy_pool_node_id: acc.proxy_pool_node_id.clone(),
-            proxy_session_nonce: acc.proxy_session_nonce.clone(),
-            proxy_updated_at_ms: acc.proxy_updated_at_ms,
-          },
-        );
-      }
-      acc.proxy_url = None;
-      acc.proxy_via_relay = false;
-      acc.proxy_relay_url = None;
-      acc.proxy_skip_system_proxy = false;
-      acc.proxy_pool_id = None;
-      acc.proxy_pool_node_id = None;
-      acc.proxy_session_nonce = None;
-      acc.proxy_updated_at_ms = None;
-    }
-
+    // 双层隔离封装：
+    // - 公共区（top-level）：保存账号基础元数据/备注/分组/笔记/群聊/头像、跨端 Cue OAuth 令牌，
+    //   以及【跨端共享的代理池、删除墓碑、前置代理与账号代理绑定】（电脑与手机保持同号同 IP，配置一次双端生效）；
+    // - desktop / mobile 专属舱：按端物理隔离浏览器 Cookie 与 localStorage，绝不跨端混用防风控，
+    //   同时原样携带另一端已缓存的专属舱，防止手机推送冲掉电脑登录态备份（反之亦然）。
+    let shared_accounts = accounts;
     let mut shared_app_config = app_config;
-    let my_relay_proxy = if effective_include_proxy {
-      if let Some(ref mut cfg_bundle) = shared_app_config {
-        cfg_bundle.relay_proxy.take()
-      } else {
-        let locked = self.inner.lock().await;
-        Some(locked.store.settings.relay_proxy.clone())
-      }
-    } else {
+    if !effective_include_proxy {
       if let Some(ref mut cfg_bundle) = shared_app_config {
         cfg_bundle.relay_proxy = None;
       }
-      None
-    };
+    }
 
     let mut shared_account_cookies: std::collections::BTreeMap<
       String,
@@ -682,19 +644,11 @@ impl SessionManager {
 
     let my_profile = crate::sync_bundle::PlatformSyncProfile {
       updated_at_ms: now_ms(),
-      includes_proxy: effective_include_proxy,
-      proxy_pools: if effective_include_proxy {
-        proxy_pools
-      } else {
-        Vec::new()
-      },
-      deleted_proxy_pools: if effective_include_proxy {
-        deleted_proxy_pools
-      } else {
-        std::collections::BTreeMap::new()
-      },
-      relay_proxy: my_relay_proxy,
-      account_proxies: my_account_proxies,
+      includes_proxy: false,
+      proxy_pools: Vec::new(),
+      deleted_proxy_pools: std::collections::BTreeMap::new(),
+      relay_proxy: None,
+      account_proxies: std::collections::BTreeMap::new(),
       account_cookies,
       account_local_storage,
     };
@@ -722,8 +676,16 @@ impl SessionManager {
       custom_providers,
       prompt_templates,
       notes,
-      proxy_pools: Vec::new(),
-      deleted_proxy_pools: std::collections::BTreeMap::new(),
+      proxy_pools: if effective_include_proxy {
+        proxy_pools
+      } else {
+        Vec::new()
+      },
+      deleted_proxy_pools: if effective_include_proxy {
+        deleted_proxy_pools
+      } else {
+        std::collections::BTreeMap::new()
+      },
       deleted_accounts,
       provider_order,
       app_config: shared_app_config,
@@ -793,9 +755,20 @@ impl SessionManager {
     let is_cross_platform_bundle =
       Self::platform_class_name(&payload.source_platform) != my_class;
 
-    // 1) 原样保留另一端的专属舱（desktop ↔ mobile 互不解析、互不覆盖）
+    // 1) 原样保留另一端的专属舱（desktop ↔ mobile 的浏览器 Cookie/localStorage 互不解析、互不覆盖）
     let incoming_profiles = std::mem::take(&mut payload.platform_profiles);
     let my_incoming_profile = incoming_profiles.get(my_class).cloned();
+    let legacy_proxy_profile = incoming_profiles
+      .values()
+      .filter(|p| {
+        p.includes_proxy
+          && (!p.proxy_pools.is_empty()
+            || !p.deleted_proxy_pools.is_empty()
+            || !p.account_proxies.is_empty()
+            || p.relay_proxy.is_some())
+      })
+      .max_by_key(|p| (!p.proxy_pools.is_empty() as u8, p.updated_at_ms))
+      .cloned();
     {
       let app_data_dir = {
         let locked = self.inner.lock().await;
@@ -820,8 +793,10 @@ impl SessionManager {
       }
     }
 
-    // 2) 若云端包含本端专属舱，优先从中解压本端代理与登录态（即使最后一次推送来自另一端也能完整恢复本端备份）；
-    //    否则仅对旧版同端快照做向下兼容回退，跨端旧快照严格跳过代理与浏览器 Cookie。
+    // 2) 代理池、前置代理与账号代理绑定实行跨端共享（电脑与手机共用同套代理配置，保持同号同 IP）；
+    //    若云端仍为旧版 v0.9.38~v0.9.52 快照（顶层代理池为空、数据暂存于 desktop/mobile 专属舱），
+    //    自动从最新的非空专属舱迁移解压，实现零配置无缝升级。
+    //    浏览器 Cookie / localStorage 仍严格按本端专属舱隔离，绝不跨端导入。
     let mut my_profile_relay: Option<crate::storage::RelayProxyConfig> = None;
     let mut my_profile_cookies: Option<
       std::collections::BTreeMap<String, Vec<platform::ImportedCookieSpec>>,
@@ -829,41 +804,39 @@ impl SessionManager {
     let mut my_profile_local_storage: Option<
       std::collections::BTreeMap<String, crate::sync_bundle::SyncedOriginStorage>,
     > = None;
-    let include_proxy = if let Some(prof) = my_incoming_profile {
-      let allow_proxy = (include_proxy || include_full_config) && prof.includes_proxy;
-      if allow_proxy {
-        payload.proxy_pools = prof.proxy_pools;
-        payload.deleted_proxy_pools = prof.deleted_proxy_pools;
-        my_profile_relay = prof.relay_proxy;
-        for acc in &mut payload.accounts {
-          let key_str = format!("{}:{}", acc.provider_id.as_str(), acc.uuid);
-          if let Some(ps) = prof.account_proxies.get(&key_str) {
-            acc.proxy_url = ps.proxy_url.clone();
-            acc.proxy_via_relay = ps.proxy_via_relay;
-            acc.proxy_relay_url = ps.proxy_relay_url.clone();
-            acc.proxy_skip_system_proxy = ps.proxy_skip_system_proxy;
-            acc.proxy_pool_id = ps.proxy_pool_id.clone();
-            acc.proxy_pool_node_id = ps.proxy_pool_node_id.clone();
-            acc.proxy_session_nonce = ps.proxy_session_nonce.clone();
-            acc.proxy_updated_at_ms = ps.proxy_updated_at_ms;
-          } else {
-            acc.proxy_url = None;
-            acc.proxy_via_relay = false;
-            acc.proxy_relay_url = None;
-            acc.proxy_skip_system_proxy = false;
-            acc.proxy_pool_id = None;
-            acc.proxy_pool_node_id = None;
-            acc.proxy_session_nonce = None;
-            acc.proxy_updated_at_ms = None;
+    if let Some(prof) = my_incoming_profile {
+      my_profile_cookies = Some(prof.account_cookies);
+      my_profile_local_storage = Some(prof.account_local_storage);
+    }
+    let include_proxy = include_proxy || include_full_config;
+    if include_proxy {
+      let top_level_has_proxy = !payload.proxy_pools.is_empty()
+        || !payload.deleted_proxy_pools.is_empty()
+        || payload
+          .accounts
+          .iter()
+          .any(|a| a.proxy_pool_id.is_some() || a.proxy_url.is_some());
+      if !top_level_has_proxy {
+        if let Some(legacy_prof) = legacy_proxy_profile {
+          payload.proxy_pools = legacy_prof.proxy_pools;
+          payload.deleted_proxy_pools = legacy_prof.deleted_proxy_pools;
+          my_profile_relay = legacy_prof.relay_proxy;
+          for acc in &mut payload.accounts {
+            let key_str = format!("{}:{}", acc.provider_id.as_str(), acc.uuid);
+            if let Some(ps) = legacy_prof.account_proxies.get(&key_str) {
+              acc.proxy_url = ps.proxy_url.clone();
+              acc.proxy_via_relay = ps.proxy_via_relay;
+              acc.proxy_relay_url = ps.proxy_relay_url.clone();
+              acc.proxy_skip_system_proxy = ps.proxy_skip_system_proxy;
+              acc.proxy_pool_id = ps.proxy_pool_id.clone();
+              acc.proxy_pool_node_id = ps.proxy_pool_node_id.clone();
+              acc.proxy_session_nonce = ps.proxy_session_nonce.clone();
+              acc.proxy_updated_at_ms = ps.proxy_updated_at_ms;
+            }
           }
         }
       }
-      my_profile_cookies = Some(prof.account_cookies);
-      my_profile_local_storage = Some(prof.account_local_storage);
-      allow_proxy
-    } else {
-      (include_proxy || include_full_config) && !is_cross_platform_bundle
-    };
+    }
     let mut added_accounts = 0usize;
     let mut updated_accounts = 0usize;
     let mut merged_groups = 0usize;
@@ -1067,12 +1040,18 @@ impl SessionManager {
             .timezone
             .as_deref()
             .and_then(|t| platform::parse_account_timezone(t).ok().flatten());
-          pool.subscription_url = pool
-            .subscription_url
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && crate::protocol_client::is_safe_public_url(s, false))
-            .map(ToString::to_string);
+          pool.subscription_url = pool.subscription_url.as_deref().and_then(|raw| {
+            let valid_lines: Vec<&str> = raw
+              .lines()
+              .map(str::trim)
+              .filter(|line| !line.is_empty() && crate::protocol_client::is_safe_public_url(line, false))
+              .collect();
+            if valid_lines.is_empty() {
+              None
+            } else {
+              Some(valid_lines.join("\n"))
+            }
+          });
           pool.node_filter = pool
             .node_filter
             .as_deref()
@@ -2112,15 +2091,11 @@ impl SessionManager {
             locked.store.settings.browser_bridge = bb;
             restored_app_config = true;
           }
-          if let Some(rp) = my_profile_relay.take().or_else(|| {
-            if !is_cross_platform_bundle {
-              app_cfg.relay_proxy
-            } else {
-              None
+          if include_proxy && platform::SUPPORTS_ACCOUNT_PROXY {
+            if let Some(rp) = my_profile_relay.take().or(app_cfg.relay_proxy) {
+              locked.store.settings.relay_proxy = rp;
+              restored_app_config = true;
             }
-          }) {
-            locked.store.settings.relay_proxy = rp;
-            restored_app_config = true;
           }
           if let Some(prefs) = app_cfg.preferences {
             let s = &mut locked.store.settings;
@@ -3754,7 +3729,24 @@ impl SessionManager {
       }
     };
     let remote_ts = payload.exported_at_ms;
-    if remote_ts <= cfg.last_remote_exported_at_ms {
+    let effective_auto_include_proxy =
+      cfg.auto_include_proxy || cfg.provider == CloudSyncProvider::SelfHosted;
+    let local_missing_pools = {
+      let locked = self.inner.lock().await;
+      locked.store.proxy_pools.is_empty()
+    };
+    let remote_has_shared_pools = !payload.proxy_pools.is_empty();
+    let remote_has_pools = remote_has_shared_pools
+      || payload
+        .platform_profiles
+        .values()
+        .any(|p| p.includes_proxy && !p.proxy_pools.is_empty());
+    if effective_auto_include_proxy && !local_missing_pools && !remote_has_shared_pools {
+      self.mark_store_dirty();
+    }
+    if remote_ts <= cfg.last_remote_exported_at_ms
+      && !(effective_auto_include_proxy && local_missing_pools && remote_has_pools)
+    {
       self
         .update_webdav_sync_meta(
           app,
@@ -3770,7 +3762,7 @@ impl SessionManager {
       .apply_sync_bundle(
         app,
         payload,
-        cfg.auto_include_proxy,
+        effective_auto_include_proxy,
         cfg.auto_include_full_config,
       )
       .await
@@ -3927,13 +3919,26 @@ impl SessionManager {
             match Self::decrypt_sync_bundle_async(encrypted_remote, cfg.sync_passphrase.clone()).await {
               Ok(remote_payload) => {
                 remote_cookies_fallback = remote_payload.account_cookies.clone();
-                if remote_payload.exported_at_ms > remote_ts_seen {
-                  remote_ts_seen = remote_payload.exported_at_ms;
+                let effective_auto_include_proxy =
+                  cfg.auto_include_proxy || cfg.provider == CloudSyncProvider::SelfHosted;
+                let local_missing_pools = {
+                  let locked = self.inner.lock().await;
+                  locked.store.proxy_pools.is_empty()
+                };
+                let remote_has_pools = !remote_payload.proxy_pools.is_empty()
+                  || remote_payload
+                    .platform_profiles
+                    .values()
+                    .any(|p| p.includes_proxy && !p.proxy_pools.is_empty());
+                if remote_payload.exported_at_ms > remote_ts_seen
+                  || (effective_auto_include_proxy && local_missing_pools && remote_has_pools)
+                {
+                  remote_ts_seen = remote_ts_seen.max(remote_payload.exported_at_ms);
                   if self
                     .apply_sync_bundle(
                       app,
                       remote_payload,
-                      cfg.auto_include_proxy,
+                      effective_auto_include_proxy,
                       cfg.auto_include_full_config,
                     )
                     .await
@@ -3995,11 +4000,13 @@ impl SessionManager {
         )
         .await;
     }
+    let effective_auto_include_proxy =
+      cfg.auto_include_proxy || cfg.provider == CloudSyncProvider::SelfHosted;
     let target_ver = self.store_mutation_version.load(Ordering::SeqCst);
     let (mut payload, _) = match self
       .build_sync_bundle_payload(
         app,
-        cfg.auto_include_proxy,
+        effective_auto_include_proxy,
         None,
         false,
         cfg.auto_include_full_config,

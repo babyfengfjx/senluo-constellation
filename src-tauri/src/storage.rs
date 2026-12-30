@@ -100,7 +100,7 @@ pub struct WebDavConfig {
   pub auto_pull_on_resume: bool,
   #[serde(default = "default_auto_push_interval_mins")]
   pub auto_push_interval_mins: u16,
-  #[serde(default)]
+  #[serde(default = "default_true")]
   pub auto_include_proxy: bool,
   #[serde(default)]
   pub auto_include_full_config: bool,
@@ -156,7 +156,7 @@ impl Default for WebDavConfig {
       auto_push_on_auth: true,
       auto_pull_on_resume: true,
       auto_push_interval_mins: default_auto_push_interval_mins(),
-      auto_include_proxy: false,
+      auto_include_proxy: true,
       auto_include_full_config: false,
       sync_passphrase: String::new(),
       last_sync_at_ms: 0,

@@ -13500,7 +13500,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
           </label>
           <label class="sync-relay-toggle">
             <input id="sync-include-proxy-toggle" type="checkbox" ${(modal.includeProxy || modal.includeFullConfig) ? "checked" : ""} ${(busyAny || modal.includeFullConfig) ? "disabled" : ""} />
-            <span>${modal.includeFullConfig ? tHtml("已由全量总开关自动包含账号代理与代理池配置") : tHtml("同步 / 导出时包含账号代理与代理池配置（默认关闭，跨设备建议关闭）")}</span>
+            <span>${modal.includeFullConfig ? tHtml("已由全量总开关自动包含账号代理与代理池配置") : tHtml("同步 / 导出时包含账号代理与代理池配置（电脑与手机共用同套代理池以保持同号同 IP，Cookie 仍按端隔离）")}</span>
           </label>
           ${syncAccountPickerHtml}
           ${tabBody}
@@ -23558,7 +23558,8 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     } catch {
     }
     const w = state.settings.webdav;
-    const savedIncludeProxy = loadSavedIncludeProxy(Boolean(w?.autoIncludeProxy));
+    const isSelfHosted = normalizeCloudProviderUi(w?.provider) === "self_hosted";
+    const savedIncludeProxy = isSelfHosted ? true : loadSavedIncludeProxy(w?.autoIncludeProxy ?? true);
     const savedIncludeFullConfig = loadSavedIncludeFullConfig(Boolean(w?.autoIncludeFullConfig));
     const initialCloudMode: "official" | "self_hosted" | "webdav" = shouldShowOfficialSyncPanel(state)
       ? "official"
