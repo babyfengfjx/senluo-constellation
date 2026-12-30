@@ -484,7 +484,7 @@ pub fn builtin_site_adapters() -> Vec<SiteAdapterConfig> {
     SiteAdapterConfig {
       id: "copilot".to_string(),
       name: "Copilot".to_string(),
-      host_patterns: svec(&["copilot.microsoft.com", "*.copilot.microsoft.com"]),
+      host_patterns: svec(&["copilot.com", "*.copilot.com", "copilot.microsoft.com", "*.copilot.microsoft.com"]),
       composer_selectors: svec(&[
         "textarea#userInput",
         "textarea[data-testid=\"composer-input\"]",
@@ -512,7 +512,7 @@ pub fn builtin_site_adapters() -> Vec<SiteAdapterConfig> {
         "button[aria-label*=\"New chat\" i]",
         "button[aria-label*=\"新对话\"]",
       ]),
-      new_chat_url: Some("https://copilot.microsoft.com/".to_string()),
+      new_chat_url: Some("https://copilot.com/".to_string()),
       thread_url_patterns: svec(&["/chats/"]),
       transient_status_words: svec(&["Thinking", "Searching", "思考中", "正在搜索"]),
       chat_api_patterns: svec(&["/c/api/", "/chat"]),

@@ -2237,7 +2237,7 @@ pub(super) const DOM_PAINT_READY_JS: &str = r#"(() => {
     }
 
     if (!domReady) {
-      if (isMuse || isHark || host === 'chatgpt.com' || host.endsWith('.chatgpt.com') || host === 'copilot.microsoft.com' || host === 'gemini.google.com') {
+      if (isMuse || isHark || host === 'chatgpt.com' || host.endsWith('.chatgpt.com') || host === 'copilot.com' || host.endsWith('.copilot.com') || host === 'copilot.microsoft.com' || host === 'gemini.google.com') {
         return false;
       }
       window.__maamReadySince = 0;
@@ -2245,7 +2245,7 @@ pub(super) const DOM_PAINT_READY_JS: &str = r#"(() => {
       return false;
     }
 
-    if (isMuse || isHark || host === 'chatgpt.com' || host.endsWith('.chatgpt.com') || host === 'copilot.microsoft.com' || host === 'gemini.google.com') {
+    if (isMuse || isHark || host === 'chatgpt.com' || host.endsWith('.chatgpt.com') || host === 'copilot.com' || host.endsWith('.copilot.com') || host === 'copilot.microsoft.com' || host === 'gemini.google.com') {
       return true;
     }
 
@@ -2282,6 +2282,7 @@ pub(super) const IDENTITY_PROBE_JS: &str = r#"(() => {
       _strictHost === 'muse.ai' || _strictHost.endsWith('.muse.ai') ||
       _strictHost === 'app.hark.com' || _strictHost.endsWith('.hark.com') ||
       _strictHost === 'chatgpt.com' || _strictHost.endsWith('.chatgpt.com') ||
+      _strictHost === 'copilot.com' || _strictHost.endsWith('.copilot.com') ||
       _strictHost === 'copilot.microsoft.com' || _strictHost.endsWith('.copilot.microsoft.com') ||
       _strictHost === 'gemini.google.com';
     if (_isStrictPureHost) {
@@ -2449,7 +2450,7 @@ pub(super) const IDENTITY_PROBE_JS: &str = r#"(() => {
     const path = (location.pathname || '').toLowerCase();
     const isWebOnlyHost = [
       'deepseek.com', 'workbuddy.cn', 'workbuddy.ai', 'today.ai', 'qwenwork.cn',
-      'kimi.com', 'kimi.ai', 'moonshot.cn', 'copilot.microsoft.com', 'gemini.google.com', 'chatgpt.com'
+      'kimi.com', 'kimi.ai', 'moonshot.cn', 'copilot.com', 'copilot.microsoft.com', 'gemini.google.com', 'chatgpt.com'
     ].some((d) => host === d || host.endsWith('.' + d));
     const isPrimary =
       host === 'muse.ai' || host.endsWith('.muse.ai') ||

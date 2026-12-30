@@ -507,9 +507,12 @@ pub fn builtin_provider_specs() -> Vec<ProviderSpec> {
     builtin_web_provider(
       "copilot",
       "Copilot",
-      "https://copilot.microsoft.com/",
+      "https://copilot.com/",
       &[
+        "copilot.com",
         "copilot.microsoft.com",
+        "cloud.microsoft",
+        "microsoft.ai",
         "microsoft.com",
         "live.com",
         "login.live.com",
@@ -518,6 +521,7 @@ pub fn builtin_provider_specs() -> Vec<ProviderSpec> {
         "bing.com",
         "msauth.net",
         "msftauth.net",
+        "msftidentity.com",
         "office.com",
         "office.net",
         "github.com",
