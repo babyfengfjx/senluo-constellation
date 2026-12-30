@@ -6796,15 +6796,7 @@ impl SessionManager {
           '[data-hatch-avatar-media-static] img',
           '[class*="hatch-avatar" i] video',
           '[class*="hatch-avatar" i] img',
-          '[data-avatar-parity-side] img',
-          'img[src^="blob:"]',
-          'button[aria-label*="Profile" i] img',
-          'button[aria-label*="Account" i] img',
-          'button[aria-label*="User" i] img',
-          'header [class*="avatar" i] img',
-          'nav [class*="avatar" i] img',
-          '[class*="avatar" i] img',
-          'img[alt*="avatar" i]'
+          '[data-avatar-parity-side] img'
         ];
         for (const sel of sels) {{
           const list = document.querySelectorAll(sel);
@@ -6813,25 +6805,14 @@ impl SessionManager {
             if (got) return got;
           }}
         }}
-        // 兜底：匹配 Muse 主页/右侧资料卡中的方形角色视频或圆形大头像图
+        // 兜底：仅匹配 Muse 角色方形视频（绝不抓取左侧边栏的空间/图标 img，避免把空间图标误当头像）
         for (const v of document.querySelectorAll('video')) {{
+          if (v.closest && v.closest('nav, aside, [role="navigation"], [class*="sidebar" i]')) continue;
           const r = v.getBoundingClientRect();
-          if (r.width >= 40 && r.width <= 460 && Math.abs(r.width - r.height) <= 64) {{
+          if (r.width >= 56 && r.width <= 460 && Math.abs(r.width - r.height) <= 64) {{
             const got = extractFromEl(v);
             if (got) return got;
           }}
-        }}
-        for (const img of document.querySelectorAll('img')) {{
-          const r = img.getBoundingClientRect();
-          if (r.width < 36 || r.width > 420 || Math.abs(r.width - r.height) > 36) continue;
-          try {{
-            const br = getComputedStyle(img).borderRadius || '';
-            const pbr = img.parentElement ? (getComputedStyle(img.parentElement).borderRadius || '') : '';
-            const isRound = /50%|9999|999px/i.test(br) || /50%|9999|999px/i.test(pbr);
-            if (!isRound) continue;
-          }} catch (_) {{ continue; }}
-          const got = extractFromEl(img);
-          if (got) return got;
         }}
       }} catch (_) {{}}
       return '';

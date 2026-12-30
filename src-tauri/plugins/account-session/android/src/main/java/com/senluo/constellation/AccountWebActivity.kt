@@ -836,39 +836,45 @@ class AccountWebActivity : AppCompatActivity(), AccountSessionHost {
                       }
                       return '';
                     };
-                    const sels = [
-                      '[data-hatch-media-owner="avatar-layer"]',
-                      '[data-hatch-avatar-host]:not([data-hatch-avatar-host-hidden="true"]) video',
-                      '[data-hatch-avatar-host]:not([data-hatch-avatar-host-hidden="true"]) img',
-                      '[data-hatch-avatar-host]:not([data-hatch-avatar-host-hidden="true"]) canvas',
-                      '[data-hatch-avatar-host] video',
-                      '[data-hatch-avatar-host] img',
-                      '[data-hatch-avatar-host] canvas',
-                      '[data-hatch-avatar-media-static] video',
-                      '[data-hatch-avatar-media-static] img',
-                      '[class*="hatch-avatar" i] video',
-                      '[class*="hatch-avatar" i] img',
-                      '[data-avatar-parity-side] img',
-                      'img[src^="blob:"]',
-                      'button[aria-label*="Profile" i] img',
-                      'button[aria-label*="Account" i] img',
-                      'button[aria-label*="User" i] img',
-                      'header [class*="avatar" i] img',
-                      'nav [class*="avatar" i] img',
-                      '[class*="avatar" i] img',
-                      'img[alt*="avatar" i]'
-                    ];
+                    const isMuseHost = (location.hostname || '').toLowerCase().endsWith('muse.ai');
+                    const sels = isMuseHost
+                      ? [
+                          '[data-hatch-media-owner="avatar-layer"]',
+                          '[data-hatch-avatar-host]:not([data-hatch-avatar-host-hidden="true"]) video',
+                          '[data-hatch-avatar-host]:not([data-hatch-avatar-host-hidden="true"]) img',
+                          '[data-hatch-avatar-host]:not([data-hatch-avatar-host-hidden="true"]) canvas',
+                          '[data-hatch-avatar-host] video',
+                          '[data-hatch-avatar-host] img',
+                          '[data-hatch-avatar-host] canvas',
+                          '[data-hatch-avatar-media-static] video',
+                          '[data-hatch-avatar-media-static] img',
+                          '[class*="hatch-avatar" i] video',
+                          '[class*="hatch-avatar" i] img',
+                          '[data-avatar-parity-side] img'
+                        ]
+                      : [
+                          'button[aria-label*="Profile" i] img',
+                          'button[aria-label*="Account" i] img',
+                          'button[aria-label*="User" i] img',
+                          'header [class*="avatar" i] img',
+                          'nav [class*="avatar" i] img',
+                          '[class*="avatar" i] img',
+                          'img[alt*="avatar" i]'
+                        ];
                     for (const sel of sels) {
                       for (const el of document.querySelectorAll(sel)) {
                         const got = pick(el);
                         if (got) return got;
                       }
                     }
-                    for (const v of document.querySelectorAll('video')) {
-                      const r = v.getBoundingClientRect();
-                      if (r.width >= 40 && r.width <= 460 && Math.abs(r.width - r.height) <= 64) {
-                        const got = pick(v);
-                        if (got) return got;
+                    if (isMuseHost) {
+                      for (const v of document.querySelectorAll('video')) {
+                        if (v.closest && v.closest('nav, aside, [role="navigation"], [class*="sidebar" i]')) continue;
+                        const r = v.getBoundingClientRect();
+                        if (r.width >= 56 && r.width <= 460 && Math.abs(r.width - r.height) <= 64) {
+                          const got = pick(v);
+                          if (got) return got;
+                        }
                       }
                     }
                   } catch (_) {}
