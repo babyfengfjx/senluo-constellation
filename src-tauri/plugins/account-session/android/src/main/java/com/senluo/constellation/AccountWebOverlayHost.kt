@@ -144,6 +144,7 @@ class AccountWebOverlayHost(
     private val blobLock = Any()
     private val pendingBlobTokens = HashMap<String, BlobInitMeta>()
     private val activeBlobSessions = HashMap<String, BlobTransferSession>()
+    private val activeEvaluatedTokens = HashSet<String>()
     private val blobBridge = AndroidBlobDownloadBridge()
     private val desktopBridge = AndroidDesktopBridge()
 
@@ -2647,6 +2648,7 @@ class AccountWebOverlayHost(
                     ?: mainWebView?.url
                 val effectiveUa = userAgent?.takeIf { it.isNotBlank() } ?: view.settings.userAgentString
                 startHttpDownload(
+                    sourceView = view,
                     sessionGen = gen,
                     spec = spec,
                     rawUrl = url,
@@ -2690,6 +2692,7 @@ class AccountWebOverlayHost(
     }
 
     private fun startHttpDownload(
+        sourceView: WebView,
         sessionGen: Long,
         spec: AndroidAccountSessionSpec,
         rawUrl: String,
@@ -2711,9 +2714,11 @@ class AccountWebOverlayHost(
         executor.execute {
             if (sessionGen != activeSessionGeneration.get()) return@execute
             var conn: HttpURLConnection? = null
+            var tempFile: File? = null
             var confirmedDownload = !probeAttachment
             try {
                 val downloadProxy = resolveJavaNetProxy(spec.proxyUrl)
+                val proxyAuth = AccountWebActivity.resolveHttpProxyBasicAuth(spec.proxyUrl)
                 check(spec.proxyUrl.isNullOrBlank() || downloadProxy != null) {
                     AccountSessionLanguage.text("下载无法应用账号代理", "Could not apply the account proxy to the download")
                 }
@@ -2735,14 +2740,21 @@ class AccountWebOverlayHost(
                         readTimeout = if (probeAttachment) 3_000 else 60_000
                         requestMethod = "GET"
                         instanceFollowRedirects = false
+                        setRequestProperty("Accept", "*/*")
+                        if (!proxyAuth.isNullOrBlank()) {
+                            setRequestProperty("Proxy-Authorization", proxyAuth)
+                        }
                         if (userAgent.isNotEmpty()) setRequestProperty("User-Agent", userAgent)
-                        if (!probeAttachment && AccountWebActivity.isSameSiteOrAllowedHost(initialParsed.host, currentUrl.host, spec.allowedHosts)) {
+                        if (!probeAttachment) {
                             profileCookieManager?.getCookie(currentUrl.toString())
                                 ?.takeIf { it.isNotEmpty() }
                                 ?.let { setRequestProperty("Cookie", it) }
-                            if (!refererUrl.isNullOrBlank() &&
-                                AccountWebActivity.isSameSiteOrAllowedHost(initialParsed.host, Uri.parse(refererUrl).host, spec.allowedHosts)
-                            ) {
+                            val hostLower = currentUrl.host.orEmpty().lowercase()
+                            val sendReferer = !refererUrl.isNullOrBlank() && (
+                                AccountWebActivity.isSameSiteOrAllowedHost(initialParsed.host, Uri.parse(refererUrl).host, spec.allowedHosts) ||
+                                    (spec.providerId == "muse" && (hostLower.endsWith(".metaaivm.com") || hostLower.endsWith(".fbcdn.net") || hostLower.endsWith(".meta.com")))
+                                )
+                            if (sendReferer) {
                                 setRequestProperty("Referer", refererUrl)
                             }
                         }
@@ -2774,7 +2786,7 @@ class AccountWebOverlayHost(
                 val serverMime = response.contentType ?: declaredMime
                 if (probeAttachment &&
                     !contentDisp?.substringBefore(';')?.trim().equals("attachment", ignoreCase = true) &&
-                    !serverMime?.substringBefore(';')?.trim().equals("application/octet-stream", ignoreCase = true)
+                    !AccountWebActivity.isDownloadableProbeMime(serverMime)
                 ) {
                     if (openExternalOnNonAttachment) {
                         uiHandler.post {
@@ -2790,28 +2802,60 @@ class AccountWebOverlayHost(
                 val rawName = AccountWebActivity.parseContentDispositionFilename(contentDisp)
                     ?: runCatching { URLUtil.guessFileName(currentUrl.toString(), contentDisp, serverMime) }.getOrNull()
                     ?: initialName
-                val finalName = AccountWebActivity.sanitizeDownloadFilename(rawName, serverMime)
-                val finalMime = AccountWebActivity.resolveMimeType(finalName, serverMime)
+                val candidateName = AccountWebActivity.sanitizeDownloadFilename(rawName, serverMime)
+                val candidateMime = AccountWebActivity.resolveMimeType(candidateName, serverMime)
                 confirmedDownload = true
                 if (probeAttachment) {
                     runCatching { response.readTimeout = 60_000 }
                     uiHandler.post {
                         if (activeSessionGeneration.get() == sessionGen) {
                             showDownloadStatus(
-                                AccountSessionLanguage.text("正在下载：$finalName…", "Downloading $finalName…"),
+                                AccountSessionLanguage.text("正在下载：$candidateName…", "Downloading $candidateName…"),
                                 canOpen = false, showDir = false, isError = false, autoHide = false,
                             )
                         }
                     }
                 }
-                val saved = response.inputStream.use { input ->
+                val tmpDir = File(appContext.cacheDir, "dl_tmp").apply { mkdirs() }
+                val tmp = File(tmpDir, "http_${UUID.randomUUID()}.part")
+                tempFile = tmp
+                response.inputStream.use { input ->
+                    FileOutputStream(tmp).use { out ->
+                        copyStreamWithCheck(input, out, sessionGen)
+                    }
+                }
+                val (finalName, finalMime) = AccountWebActivity.sniffMimeAndFilename(tmp, candidateName, candidateMime)
+                val saved = FileInputStream(tmp).use { input ->
                     AndroidDownloads.save(appContext, finalName, finalMime) { out ->
                         copyStreamWithCheck(input, out, sessionGen)
                     }
                 }
                 onDownloadCompleted(sessionGen, saved)
             } catch (t: Throwable) {
-                if (confirmedDownload) {
+                if (t is InterruptedException || sessionGen != activeSessionGeneration.get()) {
+                    return@execute
+                }
+                if (confirmedDownload && !probeAttachment) {
+                    uiHandler.post {
+                        if (isHostActive &&
+                            sessionGen == activeSessionGeneration.get() &&
+                            (sourceView === mainWebView || sourceView === popupWebView)
+                        ) {
+                            startEvaluatedStreamDownload(
+                                view = sourceView,
+                                sessionGen = sessionGen,
+                                targetUrl = rawUrl,
+                                defaultName = initialName,
+                                mimeType = declaredMime,
+                                isBlob = false,
+                                closeHiddenPopup = false,
+                                fallbackError = t.message,
+                            )
+                        } else {
+                            onDownloadFailed(sessionGen, t.message ?: AccountSessionLanguage.text("网络下载失败", "Network download failed"))
+                        }
+                    }
+                } else if (confirmedDownload) {
                     onDownloadFailed(sessionGen, t.message ?: AccountSessionLanguage.text("网络下载失败", "Network download failed"))
                 } else if (probeAttachment && openExternalOnNonAttachment) {
                     uiHandler.post {
@@ -2824,6 +2868,7 @@ class AccountWebOverlayHost(
                 }
             } finally {
                 conn?.disconnect()
+                tempFile?.delete()
             }
         }
     }
@@ -2877,6 +2922,18 @@ class AccountWebOverlayHost(
         mimeType: String?,
         isPopup: Boolean,
     ) {
+        if (currentSpec?.let { AccountWebActivity.isStrictAntibotProvider(it.providerId) } == true) {
+            startEvaluatedStreamDownload(
+                view = view,
+                sessionGen = sessionGen,
+                targetUrl = blobUrl,
+                defaultName = defaultName,
+                mimeType = mimeType,
+                isBlob = true,
+                closeHiddenPopup = isPopup,
+            )
+            return
+        }
         val token = UUID.randomUUID().toString()
         synchronized(blobLock) {
             pendingBlobTokens[token] = BlobInitMeta(
@@ -2938,6 +2995,175 @@ class AccountWebOverlayHost(
             })();
         """.trimIndent()
         view.evaluateJavascript(js, null)
+    }
+
+    private fun startEvaluatedStreamDownload(
+        view: WebView,
+        sessionGen: Long,
+        targetUrl: String,
+        defaultName: String,
+        mimeType: String?,
+        isBlob: Boolean,
+        closeHiddenPopup: Boolean,
+        fallbackError: String? = null,
+    ) {
+        val token = UUID.randomUUID().toString()
+        val tmpDir = File(appContext.cacheDir, "dl_tmp").apply { mkdirs() }
+        val tempFile = File(tmpDir, "eval_${UUID.randomUUID()}.part")
+        val fos = try {
+            FileOutputStream(tempFile)
+        } catch (t: Throwable) {
+            tempFile.delete()
+            onDownloadFailed(sessionGen, t.message ?: AccountSessionLanguage.text("无法创建临时下载文件", "Failed to create temporary download file"))
+            return
+        }
+        synchronized(blobLock) {
+            activeEvaluatedTokens.add(token)
+        }
+        showDownloadStatus(
+            AccountSessionLanguage.text("正在下载：$defaultName…", "Downloading $defaultName…"),
+            canOpen = false, showDir = false, isError = false, autoHide = false,
+        )
+        val startScript = AccountWebActivity.buildEvaluatedStreamStartScript(token, targetUrl, isBlob)
+        val pullScript = AccountWebActivity.buildEvaluatedStreamPullScript(token)
+        val abortScript = AccountWebActivity.buildEvaluatedStreamAbortScript(token)
+        if (runCatching { view.evaluateJavascript(startScript, null) }.isFailure) {
+            synchronized(blobLock) { activeEvaluatedTokens.remove(token) }
+            runCatching { fos.close() }
+            tempFile.delete()
+            onDownloadFailed(sessionGen, fallbackError ?: AccountSessionLanguage.text("无法启动下载", "Failed to start download"))
+            return
+        }
+        val startedAtMs = SystemClock.elapsedRealtime()
+        var closed = false
+        var totalBytes = 0L
+        var resolvedMime = mimeType?.trim().orEmpty()
+        var resolvedName = defaultName
+        var writeFailed = false
+
+        fun finishWithError(reason: String) {
+            if (closed) return
+            closed = true
+            synchronized(blobLock) { activeEvaluatedTokens.remove(token) }
+            runCatching { view.evaluateJavascript(abortScript, null) }
+            if (closeHiddenPopup && popupOverlayRoot.visibility != View.VISIBLE) {
+                destroyPopupWebView()
+            }
+            downloadExecutor.execute {
+                runCatching { fos.close() }
+                tempFile.delete()
+            }
+            if (sessionGen == activeSessionGeneration.get()) {
+                onDownloadFailed(sessionGen, reason)
+            }
+        }
+
+        val pollTask = object : Runnable {
+            override fun run() {
+                if (closed) return
+                val stillActive = synchronized(blobLock) { activeEvaluatedTokens.contains(token) }
+                if (!stillActive || !isHostActive || sessionGen != activeSessionGeneration.get() ||
+                    (view !== mainWebView && view !== popupWebView)
+                ) {
+                    finishWithError(AccountSessionLanguage.text("会话已切换", "Session switched"))
+                    return
+                }
+                if (SystemClock.elapsedRealtime() - startedAtMs > 120_000L) {
+                    finishWithError(fallbackError ?: AccountSessionLanguage.text("下载超时", "Download timed out"))
+                    return
+                }
+                val evalOk = runCatching {
+                    view.evaluateJavascript(pullScript) { raw ->
+                        if (closed) return@evaluateJavascript
+                        val parsed = runCatching {
+                            val decoded = JSONTokener(raw ?: "null").nextValue() as? String ?: return@runCatching null
+                            JSONObject(decoded)
+                        }.getOrNull()
+                        if (parsed == null) {
+                            finishWithError(fallbackError ?: AccountSessionLanguage.text("读取下载数据失败", "Failed to read download data"))
+                            return@evaluateJavascript
+                        }
+                        val status = parsed.optString("status", "")
+                        val m = parsed.optString("mime", "").trim()
+                        if (m.isNotEmpty()) resolvedMime = m
+                        val n = parsed.optString("name", "").trim()
+                        if (n.isNotEmpty()) resolvedName = n
+                        when (status) {
+                            "chunk" -> {
+                                val b64 = parsed.optString("data", "")
+                                val bytes = runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull()
+                                if (bytes == null) {
+                                    finishWithError(AccountSessionLanguage.text("解码下载数据失败", "Failed to decode download chunk"))
+                                    return@evaluateJavascript
+                                }
+                                totalBytes += bytes.size
+                                if (totalBytes > AccountWebActivity.MAX_BLOB_DOWNLOAD_BYTES) {
+                                    finishWithError(AccountSessionLanguage.text("文件超过 256MB 大小限制", "File exceeds 256MB limit"))
+                                    return@evaluateJavascript
+                                }
+                                downloadExecutor.execute {
+                                    if (writeFailed || sessionGen != activeSessionGeneration.get()) return@execute
+                                    try {
+                                        fos.write(bytes)
+                                    } catch (_: Throwable) {
+                                        writeFailed = true
+                                    }
+                                }
+                                uiHandler.post(this)
+                            }
+                            "wait" -> {
+                                uiHandler.postDelayed(this, 40L)
+                            }
+                            "done" -> {
+                                closed = true
+                                synchronized(blobLock) { activeEvaluatedTokens.remove(token) }
+                                if (closeHiddenPopup && popupOverlayRoot.visibility != View.VISIBLE) {
+                                    destroyPopupWebView()
+                                }
+                                val candidateName = AccountWebActivity.sanitizeDownloadFilename(resolvedName, resolvedMime)
+                                val candidateMime = AccountWebActivity.resolveMimeType(candidateName, resolvedMime)
+                                downloadExecutor.execute {
+                                    try {
+                                        runCatching {
+                                            fos.flush()
+                                            fos.close()
+                                        }
+                                        if (writeFailed) {
+                                            throw IllegalStateException(AccountSessionLanguage.text("写入临时文件失败", "Failed to write temporary file"))
+                                        }
+                                        if (sessionGen != activeSessionGeneration.get()) return@execute
+                                        val (finalName, finalMime) = AccountWebActivity.sniffMimeAndFilename(tempFile, candidateName, candidateMime)
+                                        val saved = FileInputStream(tempFile).use { input ->
+                                            AndroidDownloads.save(appContext, finalName, finalMime) { out ->
+                                                copyStreamWithCheck(input, out, sessionGen)
+                                            }
+                                        }
+                                        onDownloadCompleted(sessionGen, saved)
+                                    } catch (t: Throwable) {
+                                        onDownloadFailed(sessionGen, t.message ?: AccountSessionLanguage.text("导出文件失败", "Failed to export file"))
+                                    } finally {
+                                        tempFile.delete()
+                                    }
+                                }
+                            }
+                            "error" -> {
+                                val err = parsed.optString("error", "").ifBlank {
+                                    fallbackError ?: AccountSessionLanguage.text("读取文件失败", "Failed to read file")
+                                }
+                                finishWithError(err)
+                            }
+                            else -> {
+                                finishWithError(fallbackError ?: AccountSessionLanguage.text("下载已中断", "Download interrupted"))
+                            }
+                        }
+                    }
+                }.isSuccess
+                if (!evalOk) {
+                    finishWithError(fallbackError ?: AccountSessionLanguage.text("下载已中断", "Download interrupted"))
+                }
+            }
+        }
+        uiHandler.postDelayed(pollTask, 40L)
     }
 
     private inner class AndroidBlobDownloadBridge {
@@ -3082,13 +3308,14 @@ class AccountWebOverlayHost(
                 session.tempFile.delete()
                 return
             }
-            val finalName = AccountWebActivity.sanitizeDownloadFilename(
+            val candidateName = AccountWebActivity.sanitizeDownloadFilename(
                 session.hintName.ifEmpty { session.defaultName },
                 session.mimeType,
             )
-            val finalMime = AccountWebActivity.resolveMimeType(finalName, session.mimeType)
+            val candidateMime = AccountWebActivity.resolveMimeType(candidateName, session.mimeType)
             downloadExecutor.execute {
                 try {
+                    val (finalName, finalMime) = AccountWebActivity.sniffMimeAndFilename(session.tempFile, candidateName, candidateMime)
                     val saved = FileInputStream(session.tempFile).use { input ->
                         AndroidDownloads.save(appContext, finalName, finalMime) { out ->
                             copyStreamWithCheck(input, out, session.generation)
@@ -3229,6 +3456,7 @@ class AccountWebOverlayHost(
     private fun cancelAllBlobTransfers() {
         val sessions = synchronized(blobLock) {
             pendingBlobTokens.clear()
+            activeEvaluatedTokens.clear()
             activeBlobSessions.values.toList().also { activeBlobSessions.clear() }
         }
         for (s in sessions) {

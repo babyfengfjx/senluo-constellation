@@ -144,6 +144,7 @@ class AccountWebActivity : AppCompatActivity(), AccountSessionHost {
     private val blobLock = Any()
     private val pendingBlobTokens = HashMap<String, BlobInitMeta>()
     private val activeBlobSessions = HashMap<String, BlobTransferSession>()
+    private val activeEvaluatedTokens = HashSet<String>()
     private val blobBridge = AndroidBlobDownloadBridge()
     private val desktopBridge = AndroidDesktopBridge()
     private var downloadBannerHideRunnable: Runnable? = null
@@ -996,6 +997,282 @@ class AccountWebActivity : AppCompatActivity(), AccountSessionHost {
                 if (aMatch && bMatch) return true
             }
             return false
+        }
+
+        internal fun isDownloadableProbeMime(mimeType: String?): Boolean {
+            val clean = mimeType?.substringBefore(';')?.trim()?.lowercase().orEmpty()
+            if (clean.isEmpty()) return false
+            if (clean == "application/octet-stream" ||
+                clean == "application/pdf" ||
+                clean == "application/zip" ||
+                clean == "application/x-rar-compressed" ||
+                clean == "application/x-7z-compressed" ||
+                clean == "application/gzip"
+            ) {
+                return true
+            }
+            if (clean.startsWith("video/") || clean.startsWith("audio/")) return true
+            if (clean.startsWith("image/") &&
+                clean != "image/svg+xml" &&
+                clean != "image/x-icon" &&
+                clean != "image/vnd.microsoft.icon"
+            ) {
+                return true
+            }
+            return false
+        }
+
+        internal fun resolveHttpProxyBasicAuth(proxyUrl: String?): String? {
+            val cleaned = proxyUrl?.trim().orEmpty()
+            if (cleaned.isEmpty()) return null
+            return runCatching {
+                val u = Uri.parse(cleaned)
+                val scheme = u.scheme?.lowercase().orEmpty()
+                if (scheme != "http" && scheme != "https") return@runCatching null
+                val userInfo = u.userInfo?.takeIf { it.isNotBlank() } ?: return@runCatching null
+                "Basic " + Base64.encodeToString(userInfo.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+            }.getOrNull()
+        }
+
+        internal fun sniffMimeAndFilename(file: File, filename: String, declaredMime: String?): Pair<String, String> {
+            val header = ByteArray(16)
+            val n = runCatching {
+                FileInputStream(file).use { it.read(header) }
+            }.getOrDefault(0)
+            var sniffedMime: String? = null
+            var sniffedExt: String? = null
+            if (n >= 8 &&
+                header[0] == 0x89.toByte() && header[1] == 0x50.toByte() &&
+                header[2] == 0x4E.toByte() && header[3] == 0x47.toByte() &&
+                header[4] == 0x0D.toByte() && header[5] == 0x0A.toByte() &&
+                header[6] == 0x1A.toByte() && header[7] == 0x0A.toByte()
+            ) {
+                sniffedMime = "image/png"
+                sniffedExt = "png"
+            } else if (n >= 3 &&
+                header[0] == 0xFF.toByte() && header[1] == 0xD8.toByte() && header[2] == 0xFF.toByte()
+            ) {
+                sniffedMime = "image/jpeg"
+                sniffedExt = "jpg"
+            } else if (n >= 12 &&
+                header[0] == 0x52.toByte() && header[1] == 0x49.toByte() &&
+                header[2] == 0x46.toByte() && header[3] == 0x46.toByte() &&
+                header[8] == 0x57.toByte() && header[9] == 0x45.toByte() &&
+                header[10] == 0x42.toByte() && header[11] == 0x50.toByte()
+            ) {
+                sniffedMime = "image/webp"
+                sniffedExt = "webp"
+            } else if (n >= 6 &&
+                header[0] == 0x47.toByte() && header[1] == 0x49.toByte() &&
+                header[2] == 0x46.toByte() && header[3] == 0x38.toByte()
+            ) {
+                sniffedMime = "image/gif"
+                sniffedExt = "gif"
+            } else if (n >= 12 &&
+                header[4] == 0x66.toByte() && header[5] == 0x74.toByte() &&
+                header[6] == 0x79.toByte() && header[7] == 0x70.toByte()
+            ) {
+                val brand = String(header, 8, 4, Charsets.US_ASCII)
+                when (brand) {
+                    "heic", "heix", "hevc", "hevx", "mif1", "msf1" -> {
+                        sniffedMime = "image/heic"
+                        sniffedExt = "heic"
+                    }
+                    "isom", "iso2", "mp41", "mp42", "M4V ", "qt  ", "avc1" -> {
+                        sniffedMime = "video/mp4"
+                        sniffedExt = "mp4"
+                    }
+                }
+            } else if (n >= 4 &&
+                header[0] == 0x1A.toByte() && header[1] == 0x45.toByte() &&
+                header[2] == 0xDF.toByte() && header[3] == 0xA3.toByte()
+            ) {
+                sniffedMime = "video/webm"
+                sniffedExt = "webm"
+            } else if (n >= 4 &&
+                header[0] == 0x25.toByte() && header[1] == 0x50.toByte() &&
+                header[2] == 0x44.toByte() && header[3] == 0x46.toByte()
+            ) {
+                sniffedMime = "application/pdf"
+                sniffedExt = "pdf"
+            }
+            val cleanDeclared = declaredMime?.substringBefore(';')?.trim()?.lowercase().orEmpty()
+            val effectiveMime = when {
+                sniffedMime != null && (
+                    cleanDeclared.isEmpty() ||
+                        cleanDeclared == "application/octet-stream" ||
+                        cleanDeclared == "binary/octet-stream" ||
+                        cleanDeclared == "text/plain"
+                    ) -> sniffedMime
+                else -> cleanDeclared.ifEmpty { sniffedMime ?: "application/octet-stream" }
+            }
+            var finalName = sanitizeDownloadFilename(filename, effectiveMime)
+            if (sniffedExt != null) {
+                val currentExt = finalName.substringAfterLast('.', "").lowercase()
+                val hasValidExt = finalName.contains('.') && currentExt.length in 1..8
+                if (!hasValidExt || currentExt == "bin" || currentExt == "tmp" || currentExt == "dat") {
+                    val stem = if (hasValidExt) finalName.substringBeforeLast('.') else finalName
+                    finalName = "$stem.$sniffedExt"
+                }
+            }
+            return Pair(finalName, resolveMimeType(finalName, effectiveMime))
+        }
+
+        internal fun buildEvaluatedStreamStartScript(token: String, targetUrl: String, isBlob: Boolean): String {
+            val quotedToken = JSONObject.quote(token)
+            val quotedUrl = JSONObject.quote(targetUrl)
+            val limitErr = JSONObject.quote(AccountSessionLanguage.text("文件超过 256MB 大小限制", "File exceeds 256MB limit"))
+            val readErr = JSONObject.quote(AccountSessionLanguage.text("无法读取文件数据", "Failed to read file data"))
+            return """
+                (() => {
+                  const token = $quotedToken;
+                  const targetUrl = $quotedUrl;
+                  const isBlob = ${if (isBlob) "true" else "false"};
+                  const sym = Symbol.for('sl_dl_' + token);
+                  const st = { queue: [], mime: '', name: '', done: false, error: '', aborted: false };
+                  window[sym] = st;
+                  setTimeout(() => {
+                    if (window[sym] === st) {
+                      st.aborted = true;
+                      try { delete window[sym]; } catch (_) {}
+                    }
+                  }, 180000);
+                  const captureFromDomImg = async () => {
+                    try {
+                      const imgs = Array.from(document.querySelectorAll('img'));
+                      let targetPath = '';
+                      if (!isBlob) {
+                        try {
+                          const parsed = new URL(targetUrl, location.href);
+                          targetPath = parsed.pathname + parsed.search;
+                        } catch (_) {}
+                      }
+                      const match = imgs.find((im) => {
+                        if (!im.complete || im.naturalWidth <= 0 || im.naturalHeight <= 0) return false;
+                        const cs = im.currentSrc || im.src || '';
+                        if (!cs) return false;
+                        if (cs === targetUrl || im.src === targetUrl) return true;
+                        if (targetPath && cs.indexOf(targetPath) !== -1) return true;
+                        return false;
+                      });
+                      if (!match) return null;
+                      const canvas = document.createElement('canvas');
+                      canvas.width = match.naturalWidth;
+                      canvas.height = match.naturalHeight;
+                      const ctx = canvas.getContext('2d');
+                      if (!ctx) return null;
+                      ctx.drawImage(match, 0, 0);
+                      return await new Promise((resolve) => {
+                        try {
+                          canvas.toBlob((b) => resolve(b || null), 'image/png');
+                        } catch (_) {
+                          resolve(null);
+                        }
+                      });
+                    } catch (_) {
+                      return null;
+                    }
+                  };
+                  (async () => {
+                    try {
+                      let blob = null;
+                      let fetchErr = '';
+                      try {
+                        const res = await fetch(targetUrl, isBlob ? undefined : { credentials: 'include' });
+                        if (res && res.ok) {
+                          try {
+                            const cd = res.headers && res.headers.get ? (res.headers.get('content-disposition') || '') : '';
+                            const mStar = /filename\*\s*=\s*(?:UTF-8|utf-8)''([^;\r\n]+)/i.exec(cd);
+                            const mPlain = /filename\s*=\s*(?:"([^"\r\n]+)"|([^;\r\n]+))/i.exec(cd);
+                            if (mStar && mStar[1]) {
+                              st.name = decodeURIComponent(mStar[1].trim());
+                            } else if (mPlain) {
+                              st.name = String(mPlain[1] || mPlain[2] || '').trim();
+                            }
+                          } catch (_) {}
+                          blob = await res.blob();
+                        } else if (res) {
+                          fetchErr = 'HTTP ' + res.status;
+                        }
+                      } catch (e) {
+                        fetchErr = (e && e.message) ? String(e.message) : '';
+                      }
+                      if (!blob) {
+                        blob = await captureFromDomImg();
+                      }
+                      if (!blob) {
+                        throw new Error(fetchErr || $readErr);
+                      }
+                      if (blob.size > $MAX_BLOB_DOWNLOAD_BYTES) {
+                        throw new Error($limitErr);
+                      }
+                      st.mime = blob.type || '';
+                      const chunkSize = 256 * 1024;
+                      let offset = 0;
+                      while (offset < blob.size) {
+                        if (st.aborted) break;
+                        while (st.queue.length >= 4 && !st.aborted) {
+                          await new Promise((r) => setTimeout(r, 20));
+                        }
+                        if (st.aborted) break;
+                        const slice = blob.slice(offset, offset + chunkSize);
+                        const buf = await slice.arrayBuffer();
+                        const bytes = new Uint8Array(buf);
+                        let binary = '';
+                        const step = 0x8000;
+                        for (let i = 0; i < bytes.length; i += step) {
+                          binary += String.fromCharCode.apply(null, bytes.subarray(i, i + step));
+                        }
+                        st.queue.push(btoa(binary));
+                        offset += chunkSize;
+                      }
+                      st.done = true;
+                    } catch (e) {
+                      st.error = (e && e.message) ? String(e.message) : $readErr;
+                      st.done = true;
+                    }
+                  })();
+                })();
+            """.trimIndent()
+        }
+
+        internal fun buildEvaluatedStreamPullScript(token: String): String {
+            val quotedToken = JSONObject.quote(token)
+            return """
+                (() => {
+                  const sym = Symbol.for('sl_dl_' + $quotedToken);
+                  const st = window[sym];
+                  if (!st) return JSON.stringify({ status: 'gone' });
+                  if (st.queue.length > 0) {
+                    const data = st.queue.shift();
+                    return JSON.stringify({ status: 'chunk', mime: st.mime || '', name: st.name || '', data });
+                  }
+                  if (st.error) {
+                    const err = st.error;
+                    try { delete window[sym]; } catch (_) {}
+                    return JSON.stringify({ status: 'error', error: err });
+                  }
+                  if (st.done) {
+                    const mime = st.mime || '';
+                    const name = st.name || '';
+                    try { delete window[sym]; } catch (_) {}
+                    return JSON.stringify({ status: 'done', mime, name });
+                  }
+                  return JSON.stringify({ status: 'wait' });
+                })();
+            """.trimIndent()
+        }
+
+        internal fun buildEvaluatedStreamAbortScript(token: String): String {
+            val quotedToken = JSONObject.quote(token)
+            return """
+                (() => {
+                  const sym = Symbol.for('sl_dl_' + $quotedToken);
+                  const st = window[sym];
+                  if (st) st.aborted = true;
+                  try { delete window[sym]; } catch (_) {}
+                })();
+            """.trimIndent()
         }
 
         internal const val IDENTITY_PROBE_SCRIPT = QUOTA_HOOK_INIT_SCRIPT + BLOB_DOWNLOAD_INIT_SCRIPT + """
@@ -3250,6 +3527,7 @@ class AccountWebActivity : AppCompatActivity(), AccountSessionHost {
                     ?: mainWebView?.url
                 val effectiveUa = userAgent?.takeIf { it.isNotBlank() } ?: view.settings.userAgentString
                 startHttpDownload(
+                    sourceView = view,
                     sessionGen = gen,
                     spec = spec,
                     rawUrl = url,
@@ -3293,6 +3571,7 @@ class AccountWebActivity : AppCompatActivity(), AccountSessionHost {
     }
 
     private fun startHttpDownload(
+        sourceView: WebView,
         sessionGen: Long,
         spec: AndroidAccountSessionSpec,
         rawUrl: String,
@@ -3314,9 +3593,11 @@ class AccountWebActivity : AppCompatActivity(), AccountSessionHost {
         executor.execute {
             if (sessionGen != activeSessionGeneration.get()) return@execute
             var conn: HttpURLConnection? = null
+            var tempFile: File? = null
             var confirmedDownload = !probeAttachment
             try {
                 val downloadProxy = resolveJavaNetProxy(spec.proxyUrl)
+                val proxyAuth = resolveHttpProxyBasicAuth(spec.proxyUrl)
                 check(spec.proxyUrl.isNullOrBlank() || downloadProxy != null) {
                     AccountSessionLanguage.text("下载无法应用账号代理", "Could not apply the account proxy to the download")
                 }
@@ -3338,14 +3619,21 @@ class AccountWebActivity : AppCompatActivity(), AccountSessionHost {
                         readTimeout = if (probeAttachment) 3_000 else 60_000
                         requestMethod = "GET"
                         instanceFollowRedirects = false
+                        setRequestProperty("Accept", "*/*")
+                        if (!proxyAuth.isNullOrBlank()) {
+                            setRequestProperty("Proxy-Authorization", proxyAuth)
+                        }
                         if (userAgent.isNotEmpty()) setRequestProperty("User-Agent", userAgent)
-                        if (!probeAttachment && isSameSiteOrAllowedHost(initialParsed.host, currentUrl.host, spec.allowedHosts)) {
+                        if (!probeAttachment) {
                             profileCookieManager?.getCookie(currentUrl.toString())
                                 ?.takeIf { it.isNotEmpty() }
                                 ?.let { setRequestProperty("Cookie", it) }
-                            if (!refererUrl.isNullOrBlank() &&
-                                isSameSiteOrAllowedHost(initialParsed.host, Uri.parse(refererUrl).host, spec.allowedHosts)
-                            ) {
+                            val hostLower = currentUrl.host.orEmpty().lowercase()
+                            val sendReferer = !refererUrl.isNullOrBlank() && (
+                                isSameSiteOrAllowedHost(initialParsed.host, Uri.parse(refererUrl).host, spec.allowedHosts) ||
+                                    (spec.providerId == "muse" && (hostLower.endsWith(".metaaivm.com") || hostLower.endsWith(".fbcdn.net") || hostLower.endsWith(".meta.com")))
+                                )
+                            if (sendReferer) {
                                 setRequestProperty("Referer", refererUrl)
                             }
                         }
@@ -3377,7 +3665,7 @@ class AccountWebActivity : AppCompatActivity(), AccountSessionHost {
                 val serverMime = response.contentType ?: declaredMime
                 if (probeAttachment &&
                     !contentDisp?.substringBefore(';')?.trim().equals("attachment", ignoreCase = true) &&
-                    !serverMime?.substringBefore(';')?.trim().equals("application/octet-stream", ignoreCase = true)
+                    !isDownloadableProbeMime(serverMime)
                 ) {
                     if (openExternalOnNonAttachment) {
                         uiHandler.post { openExternalBrowserFromPage(rawUrl) }
@@ -3387,34 +3675,67 @@ class AccountWebActivity : AppCompatActivity(), AccountSessionHost {
                 val rawName = parseContentDispositionFilename(contentDisp)
                     ?: runCatching { URLUtil.guessFileName(currentUrl.toString(), contentDisp, serverMime) }.getOrNull()
                     ?: initialName
-                val finalName = sanitizeDownloadFilename(rawName, serverMime)
-                val finalMime = resolveMimeType(finalName, serverMime)
+                val candidateName = sanitizeDownloadFilename(rawName, serverMime)
+                val candidateMime = resolveMimeType(candidateName, serverMime)
                 confirmedDownload = true
                 if (probeAttachment) {
                     runCatching { response.readTimeout = 60_000 }
                     uiHandler.post {
                         if (activeSessionGeneration.get() == sessionGen) {
                             showDownloadStatus(
-                                AccountSessionLanguage.text("正在下载：$finalName…", "Downloading $finalName…"),
+                                AccountSessionLanguage.text("正在下载：$candidateName…", "Downloading $candidateName…"),
                                 canOpen = false, showDir = false, isError = false, autoHide = false,
                             )
                         }
                     }
                 }
-                val saved = response.inputStream.use { input ->
+                val tmpDir = File(applicationContext.cacheDir, "dl_tmp").apply { mkdirs() }
+                val tmp = File(tmpDir, "http_${UUID.randomUUID()}.part")
+                tempFile = tmp
+                response.inputStream.use { input ->
+                    FileOutputStream(tmp).use { out ->
+                        copyStreamWithCheck(input, out, sessionGen)
+                    }
+                }
+                val (finalName, finalMime) = sniffMimeAndFilename(tmp, candidateName, candidateMime)
+                val saved = FileInputStream(tmp).use { input ->
                     AndroidDownloads.save(applicationContext, finalName, finalMime) { out ->
                         copyStreamWithCheck(input, out, sessionGen)
                     }
                 }
                 onDownloadCompleted(sessionGen, saved)
             } catch (t: Throwable) {
-                if (confirmedDownload) {
+                if (t is InterruptedException || sessionGen != activeSessionGeneration.get()) {
+                    return@execute
+                }
+                if (confirmedDownload && !probeAttachment) {
+                    uiHandler.post {
+                        if (isHostActive &&
+                            sessionGen == activeSessionGeneration.get() &&
+                            (sourceView === mainWebView || sourceView === popupWebView)
+                        ) {
+                            startEvaluatedStreamDownload(
+                                view = sourceView,
+                                sessionGen = sessionGen,
+                                targetUrl = rawUrl,
+                                defaultName = initialName,
+                                mimeType = declaredMime,
+                                isBlob = false,
+                                closeHiddenPopup = false,
+                                fallbackError = t.message,
+                            )
+                        } else {
+                            onDownloadFailed(sessionGen, t.message ?: AccountSessionLanguage.text("网络下载失败", "Network download failed"))
+                        }
+                    }
+                } else if (confirmedDownload) {
                     onDownloadFailed(sessionGen, t.message ?: AccountSessionLanguage.text("网络下载失败", "Network download failed"))
                 } else if (probeAttachment && openExternalOnNonAttachment) {
                     uiHandler.post { openExternalBrowserFromPage(rawUrl) }
                 }
             } finally {
                 conn?.disconnect()
+                tempFile?.delete()
             }
         }
     }
@@ -3468,6 +3789,18 @@ class AccountWebActivity : AppCompatActivity(), AccountSessionHost {
         mimeType: String?,
         isPopup: Boolean,
     ) {
+        if (currentSpec?.let { isStrictAntibotProvider(it.providerId) } == true) {
+            startEvaluatedStreamDownload(
+                view = view,
+                sessionGen = sessionGen,
+                targetUrl = blobUrl,
+                defaultName = defaultName,
+                mimeType = mimeType,
+                isBlob = true,
+                closeHiddenPopup = isPopup,
+            )
+            return
+        }
         val token = UUID.randomUUID().toString()
         synchronized(blobLock) {
             pendingBlobTokens[token] = BlobInitMeta(
@@ -3529,6 +3862,175 @@ class AccountWebActivity : AppCompatActivity(), AccountSessionHost {
             })();
         """.trimIndent()
         view.evaluateJavascript(js, null)
+    }
+
+    private fun startEvaluatedStreamDownload(
+        view: WebView,
+        sessionGen: Long,
+        targetUrl: String,
+        defaultName: String,
+        mimeType: String?,
+        isBlob: Boolean,
+        closeHiddenPopup: Boolean,
+        fallbackError: String? = null,
+    ) {
+        val token = UUID.randomUUID().toString()
+        val tmpDir = File(applicationContext.cacheDir, "dl_tmp").apply { mkdirs() }
+        val tempFile = File(tmpDir, "eval_${UUID.randomUUID()}.part")
+        val fos = try {
+            FileOutputStream(tempFile)
+        } catch (t: Throwable) {
+            tempFile.delete()
+            onDownloadFailed(sessionGen, t.message ?: AccountSessionLanguage.text("无法创建临时下载文件", "Failed to create temporary download file"))
+            return
+        }
+        synchronized(blobLock) {
+            activeEvaluatedTokens.add(token)
+        }
+        showDownloadStatus(
+            AccountSessionLanguage.text("正在下载：$defaultName…", "Downloading $defaultName…"),
+            canOpen = false, showDir = false, isError = false, autoHide = false,
+        )
+        val startScript = buildEvaluatedStreamStartScript(token, targetUrl, isBlob)
+        val pullScript = buildEvaluatedStreamPullScript(token)
+        val abortScript = buildEvaluatedStreamAbortScript(token)
+        if (runCatching { view.evaluateJavascript(startScript, null) }.isFailure) {
+            synchronized(blobLock) { activeEvaluatedTokens.remove(token) }
+            runCatching { fos.close() }
+            tempFile.delete()
+            onDownloadFailed(sessionGen, fallbackError ?: AccountSessionLanguage.text("无法启动下载", "Failed to start download"))
+            return
+        }
+        val startedAtMs = SystemClock.elapsedRealtime()
+        var closed = false
+        var totalBytes = 0L
+        var resolvedMime = mimeType?.trim().orEmpty()
+        var resolvedName = defaultName
+        var writeFailed = false
+
+        fun finishWithError(reason: String) {
+            if (closed) return
+            closed = true
+            synchronized(blobLock) { activeEvaluatedTokens.remove(token) }
+            runCatching { view.evaluateJavascript(abortScript, null) }
+            if (closeHiddenPopup && popupOverlayRoot.visibility != View.VISIBLE) {
+                destroyPopupWebView()
+            }
+            downloadExecutor.execute {
+                runCatching { fos.close() }
+                tempFile.delete()
+            }
+            if (sessionGen == activeSessionGeneration.get()) {
+                onDownloadFailed(sessionGen, reason)
+            }
+        }
+
+        val pollTask = object : Runnable {
+            override fun run() {
+                if (closed) return
+                val stillActive = synchronized(blobLock) { activeEvaluatedTokens.contains(token) }
+                if (!stillActive || !isHostActive || sessionGen != activeSessionGeneration.get() ||
+                    (view !== mainWebView && view !== popupWebView)
+                ) {
+                    finishWithError(AccountSessionLanguage.text("会话已切换", "Session switched"))
+                    return
+                }
+                if (SystemClock.elapsedRealtime() - startedAtMs > 120_000L) {
+                    finishWithError(fallbackError ?: AccountSessionLanguage.text("下载超时", "Download timed out"))
+                    return
+                }
+                val evalOk = runCatching {
+                    view.evaluateJavascript(pullScript) { raw ->
+                        if (closed) return@evaluateJavascript
+                        val parsed = runCatching {
+                            val decoded = JSONTokener(raw ?: "null").nextValue() as? String ?: return@runCatching null
+                            JSONObject(decoded)
+                        }.getOrNull()
+                        if (parsed == null) {
+                            finishWithError(fallbackError ?: AccountSessionLanguage.text("读取下载数据失败", "Failed to read download data"))
+                            return@evaluateJavascript
+                        }
+                        val status = parsed.optString("status", "")
+                        val m = parsed.optString("mime", "").trim()
+                        if (m.isNotEmpty()) resolvedMime = m
+                        val n = parsed.optString("name", "").trim()
+                        if (n.isNotEmpty()) resolvedName = n
+                        when (status) {
+                            "chunk" -> {
+                                val b64 = parsed.optString("data", "")
+                                val bytes = runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull()
+                                if (bytes == null) {
+                                    finishWithError(AccountSessionLanguage.text("解码下载数据失败", "Failed to decode download chunk"))
+                                    return@evaluateJavascript
+                                }
+                                totalBytes += bytes.size
+                                if (totalBytes > MAX_BLOB_DOWNLOAD_BYTES) {
+                                    finishWithError(AccountSessionLanguage.text("文件超过 256MB 大小限制", "File exceeds 256MB limit"))
+                                    return@evaluateJavascript
+                                }
+                                downloadExecutor.execute {
+                                    if (writeFailed || sessionGen != activeSessionGeneration.get()) return@execute
+                                    try {
+                                        fos.write(bytes)
+                                    } catch (_: Throwable) {
+                                        writeFailed = true
+                                    }
+                                }
+                                uiHandler.post(this)
+                            }
+                            "wait" -> {
+                                uiHandler.postDelayed(this, 40L)
+                            }
+                            "done" -> {
+                                closed = true
+                                synchronized(blobLock) { activeEvaluatedTokens.remove(token) }
+                                if (closeHiddenPopup && popupOverlayRoot.visibility != View.VISIBLE) {
+                                    destroyPopupWebView()
+                                }
+                                val candidateName = sanitizeDownloadFilename(resolvedName, resolvedMime)
+                                val candidateMime = resolveMimeType(candidateName, resolvedMime)
+                                downloadExecutor.execute {
+                                    try {
+                                        runCatching {
+                                            fos.flush()
+                                            fos.close()
+                                        }
+                                        if (writeFailed) {
+                                            throw IllegalStateException(AccountSessionLanguage.text("写入临时文件失败", "Failed to write temporary file"))
+                                        }
+                                        if (sessionGen != activeSessionGeneration.get()) return@execute
+                                        val (finalName, finalMime) = sniffMimeAndFilename(tempFile, candidateName, candidateMime)
+                                        val saved = FileInputStream(tempFile).use { input ->
+                                            AndroidDownloads.save(applicationContext, finalName, finalMime) { out ->
+                                                copyStreamWithCheck(input, out, sessionGen)
+                                            }
+                                        }
+                                        onDownloadCompleted(sessionGen, saved)
+                                    } catch (t: Throwable) {
+                                        onDownloadFailed(sessionGen, t.message ?: AccountSessionLanguage.text("导出文件失败", "Failed to export file"))
+                                    } finally {
+                                        tempFile.delete()
+                                    }
+                                }
+                            }
+                            "error" -> {
+                                val err = parsed.optString("error", "").ifBlank {
+                                    fallbackError ?: AccountSessionLanguage.text("读取文件失败", "Failed to read file")
+                                }
+                                finishWithError(err)
+                            }
+                            else -> {
+                                finishWithError(fallbackError ?: AccountSessionLanguage.text("下载已中断", "Download interrupted"))
+                            }
+                        }
+                    }
+                }.isSuccess
+                if (!evalOk) {
+                    finishWithError(fallbackError ?: AccountSessionLanguage.text("下载已中断", "Download interrupted"))
+                }
+            }
+        }
+        uiHandler.postDelayed(pollTask, 40L)
     }
 
     private inner class AndroidBlobDownloadBridge {
@@ -3680,13 +4182,14 @@ class AccountWebActivity : AppCompatActivity(), AccountSessionHost {
                 session.tempFile.delete()
                 return
             }
-            val finalName = sanitizeDownloadFilename(
+            val candidateName = sanitizeDownloadFilename(
                 session.hintName.ifEmpty { session.defaultName },
                 session.mimeType,
             )
-            val finalMime = resolveMimeType(finalName, session.mimeType)
+            val candidateMime = resolveMimeType(candidateName, session.mimeType)
             downloadExecutor.execute {
                 try {
+                    val (finalName, finalMime) = sniffMimeAndFilename(session.tempFile, candidateName, candidateMime)
                     val saved = FileInputStream(session.tempFile).use { input ->
                         AndroidDownloads.save(applicationContext, finalName, finalMime) { out ->
                             copyStreamWithCheck(input, out, session.generation)
@@ -3832,6 +4335,7 @@ class AccountWebActivity : AppCompatActivity(), AccountSessionHost {
     private fun cancelAllBlobTransfers() {
         val sessions = synchronized(blobLock) {
             pendingBlobTokens.clear()
+            activeEvaluatedTokens.clear()
             activeBlobSessions.values.toList().also { activeBlobSessions.clear() }
         }
         for (s in sessions) {
