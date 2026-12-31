@@ -3697,6 +3697,18 @@ async function setDesktopImmersiveMode(enabled: boolean, openDrawerInitially = f
   if (desktopImmersiveMode === enabled) {
     if (enabled && openDrawerInitially) {
       setDesktopImmersiveDrawerOpen(true);
+    } else if (!enabled) {
+      // 自愈兜底：即便内存状态已是 false，若主窗口仍停在全屏或 DOM 残留 is-immersive，也强制恢复
+      try {
+        await invoke<void>("window_control", { action: "exit_fullscreen" });
+      } catch {
+      }
+      const shell = document.querySelector<HTMLElement>(".desktop-shell.wx-desktop");
+      if (shell?.classList.contains("is-immersive")) {
+        rerenderPreservingScroll();
+      }
+      lastSyncedDesktopLayoutKey = "";
+      syncDesktopLeftPaneWidthToBackend(true);
     }
     return;
   }
@@ -3720,6 +3732,10 @@ async function setDesktopImmersiveMode(enabled: boolean, openDrawerInitially = f
     lastSyncedDesktopLayoutKey = "";
     syncDesktopLeftPaneWidthToBackend(true);
   }, 240);
+  window.setTimeout(() => {
+    lastSyncedDesktopLayoutKey = "";
+    syncDesktopLeftPaneWidthToBackend(true);
+  }, 480);
 }
 
 async function toggleDesktopImmersiveMode(): Promise<void> {
@@ -38354,6 +38370,10 @@ async function bootstrap(): Promise<void> {
 
   void listen("desktop-toggle-immersive", () => {
     void toggleDesktopImmersiveMode();
+  });
+
+  void listen<boolean>("desktop-set-immersive", (event) => {
+    void setDesktopImmersiveMode(Boolean(event.payload));
   });
 
   void listen<{ open: boolean; fromChromeFullscreen?: boolean }>(

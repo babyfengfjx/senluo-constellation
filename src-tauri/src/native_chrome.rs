@@ -421,6 +421,25 @@ impl NativeChromeManager {
   }
 
   #[cfg(windows)]
+  fn exit_chrome_fullscreen_hwnd(raw_hwnd: isize) {
+    if raw_hwnd == 0 || !Self::is_hwnd_chrome_fullscreen(raw_hwnd) {
+      return;
+    }
+    unsafe {
+      use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+      use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_KEYDOWN, WM_KEYUP};
+      let hwnd = HWND(raw_hwnd as *mut core::ffi::c_void);
+      let _ = PostMessageW(Some(hwnd), WM_KEYDOWN, WPARAM(0x7A), LPARAM(0x00570001));
+      let _ = PostMessageW(
+        Some(hwnd),
+        WM_KEYUP,
+        WPARAM(0x7A),
+        LPARAM(0xC0570001u32 as isize),
+      );
+    }
+  }
+
+  #[cfg(windows)]
   fn is_hwnd_alive(raw_hwnd: isize) -> bool {
     if raw_hwnd == 0 {
       return false;
@@ -935,6 +954,8 @@ impl NativeChromeManager {
         let mut edge_open = false;
         let mut opened_at: Option<std::time::Instant> = None;
         let mut leave_since: Option<std::time::Instant> = None;
+        let mut last_chrome_fs_hwnd: Option<isize> = None;
+        let mut drift_since: Option<std::time::Instant> = None;
         loop {
           let snap = {
             let guard = state.lock().unwrap_or_else(|e| e.into_inner());
@@ -956,6 +977,8 @@ impl NativeChromeManager {
           let (Some(chrome_hwnd), main_hwnd, dock_rect, modal_active, main_hidden) = snap else {
             edge_open = false;
             leave_since = None;
+            last_chrome_fs_hwnd = None;
+            drift_since = None;
             tokio::time::sleep(std::time::Duration::from_millis(220)).await;
             continue;
           };
@@ -963,8 +986,74 @@ impl NativeChromeManager {
           if main_hwnd == 0 || main_hidden || modal_active || !Self::is_hwnd_alive(chrome_hwnd) {
             edge_open = false;
             leave_since = None;
+            drift_since = None;
+            if !Self::is_hwnd_alive(chrome_hwnd) {
+              last_chrome_fs_hwnd = None;
+            }
             tokio::time::sleep(std::time::Duration::from_millis(180)).await;
             continue;
+          }
+
+          let chrome_fs = Self::is_hwnd_chrome_fullscreen(chrome_hwnd);
+          let senluo_fs = dock_rect.is_some_and(|r| r.immersive);
+
+          // 关键修复：当原生 Chrome 自身退出 F11 全屏（true -> false）时，
+          // 无论焦点是否在主窗口，都立即通知森罗退出沉浸全屏并恢复顶栏/侧边栏，避免残留黑底无界面
+          if chrome_fs {
+            last_chrome_fs_hwnd = Some(chrome_hwnd);
+            drift_since = None;
+          } else if last_chrome_fs_hwnd == Some(chrome_hwnd) {
+            last_chrome_fs_hwnd = None;
+            edge_open = false;
+            leave_since = None;
+            drift_since = None;
+            if let Ok(mut guard) = state.lock() {
+              if guard.fullscreen_tucked_hwnd == Some(chrome_hwnd) {
+                guard.fullscreen_tucked_hwnd = None;
+              }
+            }
+            let main_is_fs = app
+              .get_window("main")
+              .and_then(|w| w.is_fullscreen().ok())
+              .unwrap_or(false);
+            if senluo_fs || main_is_fs {
+              let _ = app.emit("desktop-set-immersive", false);
+            } else if let Some(rect) = dock_rect {
+              Self::apply_hwnd_dock(chrome_hwnd, main_hwnd, rect, false);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(160)).await;
+            continue;
+          }
+
+          // 兜底自愈：若森罗处于沉浸全屏、抽屉关闭、且 Chrome 非全屏却停在普通停靠偏移位置（露出左侧/顶部空白），
+          // 自动退出森罗沉浸模式，彻底杜绝黑屏卡死
+          if senluo_fs
+            && !chrome_fs
+            && !edge_open
+            && dock_rect.is_some_and(|r| !r.immersive_drawer_open)
+            && opened_at.is_none_or(|t| t.elapsed() >= std::time::Duration::from_millis(600))
+          {
+            if let (Some((ml, mt, _, _)), Some((cl, ct, _, _))) = (
+              Self::get_window_rect(main_hwnd),
+              Self::get_window_rect(chrome_hwnd),
+            ) {
+              if ct > mt + 36 || cl > ml + 80 {
+                match drift_since {
+                  None => drift_since = Some(std::time::Instant::now()),
+                  Some(t) if t.elapsed() >= std::time::Duration::from_millis(260) => {
+                    drift_since = None;
+                    let _ = app.emit("desktop-set-immersive", false);
+                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                    continue;
+                  }
+                  _ => {}
+                }
+              } else {
+                drift_since = None;
+              }
+            }
+          } else {
+            drift_since = None;
           }
 
           // 若前端已主动关闭抽屉（例如用户在抽屉中点击了某个账号），同步复位边缘状态
@@ -987,8 +1076,6 @@ impl NativeChromeManager {
             continue;
           }
 
-          let chrome_fs = Self::is_hwnd_chrome_fullscreen(chrome_hwnd);
-          let senluo_fs = dock_rect.is_some_and(|r| r.immersive);
           if !chrome_fs && !senluo_fs {
             if edge_open {
               edge_open = false;
@@ -1103,6 +1190,7 @@ impl NativeChromeManager {
       let mut to_dock: Option<(isize, isize, DockRect)> = None;
       let mut to_tuck_fs: Option<isize> = None;
       let mut to_restore_fs: Option<(isize, bool)> = None;
+      let mut to_exit_fs: Option<(isize, isize, DockRect)> = None;
 
       for (k, entry) in guard.entries.iter_mut() {
         if entry.detached {
@@ -1139,7 +1227,11 @@ impl NativeChromeManager {
             entry.owner_hwnd = owner_hwnd;
             let sig = (rect.x, rect.y, rect.width, rect.height, true);
             entry.last_applied_rect = Some(sig);
-            to_dock = Some((entry.hwnd, owner_hwnd, rect));
+            if is_chrome_fs && prev_immersive && !now_immersive {
+              to_exit_fs = Some((entry.hwnd, owner_hwnd, rect));
+            } else {
+              to_dock = Some((entry.hwnd, owner_hwnd, rect));
+            }
           }
         } else {
           // 切走的非当前账号或弹窗打开期间：不再 SW_HIDE，改为叠放在主窗口正后方保持可见出帧，
@@ -1164,6 +1256,30 @@ impl NativeChromeManager {
       }
       if let Some((hwnd, activate)) = to_restore_fs {
         Self::restore_fullscreen_chrome_front(hwnd, owner_hwnd, activate);
+      }
+      if let Some((hwnd, need_owner, rect)) = to_exit_fs {
+        Self::restore_fullscreen_chrome_front(hwnd, need_owner, false);
+        Self::exit_chrome_fullscreen_hwnd(hwnd);
+        let state_ref = Arc::clone(&self.state);
+        tauri::async_runtime::spawn(async move {
+          tokio::time::sleep(std::time::Duration::from_millis(140)).await;
+          let latest = {
+            let guard = state_ref.lock().unwrap_or_else(|e| e.into_inner());
+            let still_active = guard
+              .active_key
+              .as_ref()
+              .and_then(|k| guard.entries.get(k))
+              .is_some_and(|e| e.hwnd == hwnd && !e.detached);
+            if still_active && !guard.last_modal_active && !guard.last_main_hidden {
+              guard.last_dock_rect.or(Some(rect))
+            } else {
+              None
+            }
+          };
+          if let Some(final_rect) = latest {
+            Self::apply_hwnd_dock(hwnd, need_owner, final_rect, false);
+          }
+        });
       }
       if let Some((hwnd, need_owner, rect)) = to_dock {
         Self::apply_hwnd_dock(hwnd, need_owner, rect, false);
