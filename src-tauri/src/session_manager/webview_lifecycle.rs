@@ -2113,13 +2113,18 @@ impl SessionManager {
     let mut has_response_type = false;
     let mut has_scope = false;
     let mut has_state = false;
+    let mut has_github_flow_param = false;
     for (k, _) in url.query_pairs() {
       match k.as_ref() {
         "client_id" => has_client_id = true,
         "redirect_uri" => has_redirect_uri = true,
         "response_type" => has_response_type = true,
         "scope" => has_scope = true,
-        "state" => has_state = true,
+        "state" => {
+          has_state = true;
+          has_github_flow_param = true;
+        }
+        "setup_action" | "installation_id" | "return_to" => has_github_flow_param = true,
         _ => {}
       }
     }
@@ -2139,8 +2144,25 @@ impl SessionManager {
       "/sso",
       "/login/oauth",
       "/dialog/oauth",
+      "/installations",
+      "/login/device",
+      "/sessions/two-factor",
+      "/sessions/verified-device",
     ];
     if oauth_paths.iter().any(|kw| path.contains(kw)) {
+      return true;
+    }
+    if crate::providers::host_matches(&host_lc, "github.com")
+      && (path == "/login"
+        || path.starts_with("/login/")
+        || path == "/session"
+        || path.starts_with("/sessions/")
+        || path.starts_with("/settings/installations")
+        || path.starts_with("/settings/connections")
+        || (path.starts_with("/apps/") && path.contains("/installations"))
+        || (has_github_flow_param
+          && (path.starts_with("/apps/") || path.starts_with("/login"))))
+    {
       return true;
     }
     let broker_and_auth_hosts = [
@@ -2184,7 +2206,17 @@ impl SessionManager {
     if auth_hosts.iter().any(|kw| host.contains(kw)) {
       return true;
     }
-    let auth_paths = ["/login", "/signin", "/oauth", "/authorize", "/auth", "/sso"];
+    let auth_paths = [
+      "/login",
+      "/signin",
+      "/oauth",
+      "/authorize",
+      "/auth",
+      "/sso",
+      "/installations",
+      "/session",
+      "/two-factor",
+    ];
     auth_paths.iter().any(|kw| path.contains(kw))
   }
 
@@ -2336,7 +2368,8 @@ impl SessionManager {
           if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return;
           const host = url.hostname.toLowerCase();
           if (matches(host, 'accounts.google.com')) return;
-          if (/[?&](?:client_id|redirect_uri|response_type)=/i.test(url.search) || /\/(?:oauth|authorize|connect|connectors|sso)\b/i.test(url.pathname)) return;
+          if (/[?&](?:client_id|redirect_uri|response_type)=/i.test(url.search) || /\/(?:oauth|authorize|connect|connectors|sso|installations)\b/i.test(url.pathname)) return;
+          if ((host === 'github.com' || host.endsWith('.github.com')) && /^\/(?:apps\/[^/]+\/installations|login(?:\/|$)|sessions?(?:\/|$)|settings\/installations)/i.test(url.pathname)) return;
           const captcha = (host === 'google.com' || host === 'www.google.com') && url.pathname.startsWith('/recaptcha');
           if (url.protocol === 'https:' && !shims.includes(host) &&
               (captcha || allowed.some(domain => domain === '*' || matches(host, domain)))) return;
@@ -6990,10 +7023,27 @@ impl SessionManager {
           const addUrl = (u) => {{
             if (!u || typeof u !== 'string') return;
             try {{
-              const abs = new URL(u, location.origin).href;
-              if (abs.startsWith(location.origin) && abs.includes('/_next/static/') && abs.endsWith('.js')) urlSet.add(abs);
+              const parsed = new URL(u, location.origin);
+              if (parsed.origin === location.origin && parsed.pathname.includes('/_next/static/') && parsed.pathname.endsWith('.js')) urlSet.add(parsed.href);
             }} catch (_) {{}}
           }};
+          let foundId = '';
+          document.querySelectorAll('script:not([src])').forEach((sc) => {{
+            if (foundId) return;
+            const txt = sc.textContent || '';
+            if (!txt) return;
+            const inlineId = extractActionId(txt);
+            if (inlineId) {{
+              foundId = inlineId;
+              return;
+            }}
+            const re = /(?:\/_next\/)?static\/chunks\/[A-Za-z0-9._-]+\.js/g;
+            let m;
+            while ((m = re.exec(txt)) !== null) {{
+              const p = m[0].startsWith('/_next/') ? m[0] : '/_next/' + m[0];
+              addUrl(p);
+            }}
+          }});
           document.querySelectorAll('script[src*="/_next/static/"]').forEach((sc) => addUrl(sc.src));
           document.querySelectorAll('link[href*="/_next/static/"]').forEach((lk) => addUrl(lk.href));
           try {{
@@ -7003,7 +7053,6 @@ impl SessionManager {
           }} catch (_) {{}}
           const scanned = new Set();
           const queue = Array.from(urlSet).slice(0, 80);
-          let foundId = '';
           while (queue.length > 0 && scanned.size < 90 && !foundId) {{
             const src = queue.shift();
             if (!src || scanned.has(src)) continue;

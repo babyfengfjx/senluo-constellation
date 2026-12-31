@@ -35,7 +35,21 @@ const SERVICE_SENTINEL: u64 = 1;
 
 static MUSE_CREDS_CACHE: OnceLock<Mutex<HashMap<String, (MuseGatewayCreds, Instant)>>> = OnceLock::new();
 static MUSE_SUB_ACTION_ID: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+static MUSE_SUB_ACTION_ID_FILE: OnceLock<std::path::PathBuf> = OnceLock::new();
 static MUSE_SIDE_CHAT_CACHE: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+
+pub(crate) fn init_muse_sub_action_id_cache(app_data_dir: &std::path::Path) {
+  let path = app_data_dir.join("muse_sub_action_id.txt");
+  let _ = MUSE_SUB_ACTION_ID_FILE.set(path.clone());
+  if let Ok(raw) = std::fs::read_to_string(&path) {
+    let clean = raw.trim();
+    if (32..=64).contains(&clean.len()) && clean.bytes().all(|b| b.is_ascii_hexdigit()) {
+      if let Ok(mut g) = MUSE_SUB_ACTION_ID.get_or_init(|| Mutex::new(None)).lock() {
+        *g = Some(clean.to_string());
+      }
+    }
+  }
+}
 
 pub(crate) fn current_muse_sub_action_id() -> String {
   MUSE_SUB_ACTION_ID
@@ -46,11 +60,29 @@ pub(crate) fn current_muse_sub_action_id() -> String {
     .unwrap_or_else(|| DEFAULT_MUSE_SUB_ACTION_ID.to_string())
 }
 
+pub(crate) fn discovered_muse_sub_action_id() -> Option<String> {
+  MUSE_SUB_ACTION_ID
+    .get_or_init(|| Mutex::new(None))
+    .lock()
+    .ok()
+    .and_then(|g| g.clone())
+    .filter(|id| !id.is_empty() && id != DEFAULT_MUSE_SUB_ACTION_ID)
+}
+
 pub(crate) fn set_muse_sub_action_id(id: String) {
   let clean = id.trim();
   if (32..=64).contains(&clean.len()) && clean.bytes().all(|b| b.is_ascii_hexdigit()) {
+    let mut changed = false;
     if let Ok(mut g) = MUSE_SUB_ACTION_ID.get_or_init(|| Mutex::new(None)).lock() {
-      *g = Some(clean.to_string());
+      if g.as_deref() != Some(clean) {
+        *g = Some(clean.to_string());
+        changed = true;
+      }
+    }
+    if changed {
+      if let Some(path) = MUSE_SUB_ACTION_ID_FILE.get() {
+        let _ = std::fs::write(path, clean);
+      }
     }
   }
 }

@@ -867,6 +867,10 @@ pub struct AppSettings {
   pub deleted_proxy_pools: BTreeMap<String, u64>,
   #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
   pub deleted_accounts: BTreeMap<String, u64>,
+  #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+  pub deleted_groups: BTreeMap<String, u64>,
+  #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+  pub deleted_external_agents: BTreeMap<String, u64>,
 }
 
 impl Default for AppSettings {
@@ -918,6 +922,8 @@ impl Default for AppSettings {
       user_avatar_url: None,
       deleted_proxy_pools: BTreeMap::new(),
       deleted_accounts: BTreeMap::new(),
+      deleted_groups: BTreeMap::new(),
+      deleted_external_agents: BTreeMap::new(),
     }
   }
 }

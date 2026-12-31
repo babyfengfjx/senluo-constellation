@@ -3071,8 +3071,23 @@ class AccountWebActivity : AppCompatActivity(), AccountSessionHost {
             return true
         }
         val path = uri.path?.lowercase() ?: ""
-        val oauthPaths = listOf("/oauth", "/authorize", "/consent", "/connect/", "/connectors/", "/mcp/oauth", "/sso", "/login/oauth", "/dialog/oauth")
+        val oauthPaths = listOf(
+            "/oauth", "/authorize", "/consent", "/connect/", "/connectors/", "/mcp/oauth",
+            "/sso", "/login/oauth", "/dialog/oauth", "/installations", "/login/device",
+            "/sessions/two-factor", "/sessions/verified-device",
+        )
         if (oauthPaths.any { path.contains(it) }) return true
+        val hasGithubFlowParam = keys.any { it in setOf("state", "setup_action", "installation_id", "return_to") }
+        if (host == "github.com" || host.endsWith(".github.com")) {
+            if (path == "/login" || path.startsWith("/login/") ||
+                path == "/session" || path.startsWith("/sessions/") ||
+                path.startsWith("/settings/installations") || path.startsWith("/settings/connections") ||
+                (path.startsWith("/apps/") && path.contains("/installations")) ||
+                (hasGithubFlowParam && (path.startsWith("/apps/") || path.startsWith("/login")))
+            ) {
+                return true
+            }
+        }
         val brokerHosts = listOf(
             "pipedream.com", "composio.dev", "nango.dev", "merge.dev", "paragon.com", "smithery.ai",
             "login.microsoftonline.com", "login.live.com", "auth.atlassian.com", "api.notion.com",

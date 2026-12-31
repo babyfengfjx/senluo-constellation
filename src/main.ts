@@ -802,6 +802,7 @@ type ModalMode =
       hiddenDraft: string[];
     }
   | { kind: "delete-group"; group: GroupChatRecord }
+  | { kind: "remove-ext"; ext: ExternalAgentRecord; isBrain: boolean }
   | { kind: "notes-mobile"; query: string }
   | {
       kind: "note-editor";
@@ -8506,7 +8507,10 @@ function renderDesktopChatsTab(state: ManagerSnapshot, query: string): string {
             </div>
             <div class="wx-chat-sub">
               <span class="wx-chat-preview">${escapeHtml(rawPreview)}</span>
-              <button class="wx-pin-btn ${pinned ? "pinned" : ""}" data-desktop-pin-id="${escapeHtml(id)}" title="${pinned ? t("取消置顶") : t("置顶会话")}" type="button">${pinned ? t("已置顶") : t("置顶")}</button>
+              <span class="wx-chat-sub-ops">
+                <button class="wx-pin-btn ${pinned ? "pinned" : ""}" data-desktop-pin-id="${escapeHtml(id)}" title="${pinned ? t("取消置顶") : t("置顶会话")}" type="button">${pinned ? t("已置顶") : t("置顶")}</button>
+                <button class="wx-chat-del-btn" data-delete-group-id="${escapeHtml(g.id)}" title="${tHtml("删除群聊")}" type="button">${ICON_TRASH}</button>
+              </span>
             </div>
           </div>
         </div>
@@ -8737,7 +8741,10 @@ function renderDesktopChatsTab(state: ManagerSnapshot, query: string): string {
             </div>
             <div class="wx-chat-sub">
               <span class="wx-chat-preview">${escapeHtml(preview)}</span>
-              <button class="wx-pin-btn ${pinned ? "pinned" : ""}" data-desktop-pin-id="${escapeHtml(id)}" title="${pinned ? t("取消置顶") : t("置顶会话")}" type="button">${pinned ? t("已置顶") : t("置顶")}</button>
+              <span class="wx-chat-sub-ops">
+                <button class="wx-pin-btn ${pinned ? "pinned" : ""}" data-desktop-pin-id="${escapeHtml(id)}" title="${pinned ? t("取消置顶") : t("置顶会话")}" type="button">${pinned ? t("已置顶") : t("置顶")}</button>
+                <button class="wx-chat-del-btn" data-remove-ext-id="${escapeHtml(ext.id)}" title="${tHtml("移除")}" type="button">${ICON_TRASH}</button>
+              </span>
             </div>
           </div>
         </div>
@@ -9040,6 +9047,9 @@ function renderDesktopContactsTab(
                               </div>
                               <div class="wx-contact-sub">${escapeHtml(e.kind === "openai_api" ? e.model || e.baseUrl : [e.command, ...e.args].join(" "))}</div>
                             </div>
+                            <div class="wx-row-ops row-ops">
+                              <button class="wx-chat-del-btn" data-remove-ext-id="${escapeHtml(e.id)}" title="${tHtml("移除")}" type="button">${ICON_TRASH}</button>
+                            </div>
                           </div>
                         `;
                       })
@@ -9085,14 +9095,15 @@ function renderDesktopContactsTab(
                               </div>
                               <div class="wx-contact-sub">${tHtml("{0} 个成员 · {1} 条消息", g.members.length, g.messages.length + (state.historyStarts?.[`group:${g.id}`] ?? 0))}</div>
                             </div>
-                            ${canReorderGroups ? `
-                              <div class="wx-row-ops row-ops">
+                            <div class="wx-row-ops row-ops">
+                              ${canReorderGroups ? `
                                 <div class="reorder-stack">
                                   <button class="reorder-btn" data-move-group-id="${escapeHtml(g.id)}" data-move-dir="up" title="${tHtml("上移")}" aria-label="${tHtml("上移")}" type="button" ${gIdx === 0 ? "disabled" : ""}>▲</button>
                                   <button class="reorder-btn" data-move-group-id="${escapeHtml(g.id)}" data-move-dir="down" title="${tHtml("下移")}" aria-label="${tHtml("下移")}" type="button" ${gIdx === matchedGroups.length - 1 ? "disabled" : ""}>▼</button>
                                 </div>
-                              </div>
-                            ` : ""}
+                              ` : ""}
+                              <button class="wx-chat-del-btn" data-delete-group-id="${escapeHtml(g.id)}" title="${tHtml("删除群聊")}" type="button">${ICON_TRASH}</button>
+                            </div>
                           </div>
                         `;
                       })
@@ -9554,6 +9565,7 @@ function renderDesktopDetailDrawer(
             <button class="wx-drawer-btn" data-desktop-pin-id="${escapeHtml(pinId)}" type="button">${desktopPinnedIds.has(pinId) ? t("取消置顶") : t("置顶会话")}</button>
             <button id="drawer-ext-edit-btn" class="wx-drawer-btn" type="button">${tHtml("编辑直连配置")}</button>
             <button class="wx-drawer-btn" data-desktop-quick-action="external" type="button">${tHtml("管理全部 API / CLI")}</button>
+            <button class="wx-drawer-btn danger" data-remove-ext-id="${escapeHtml(ext.id)}" type="button">${isLocalBrainExternalAgent(state, ext) ? tHtml("移除内置大脑") : tHtml("移除该成员")}</button>
           </div>
         </div>
       </aside>
@@ -10378,6 +10390,21 @@ function findDirectExternalAgentById(
   if (exact) return exact;
   const virtualBrain = buildVirtualLocalBrainAgent(state);
   return virtualBrain && virtualBrain.id === id ? virtualBrain : undefined;
+}
+
+function isLocalBrainExternalAgent(
+  state: ManagerSnapshot,
+  ext: ExternalAgentRecord
+): boolean {
+  const channelId = getLocalBrainChannelId(state);
+  const configuredId = state.settings.computerUse?.localBrainAgentId;
+  return (
+    ext.id === channelId ||
+    ext.id === BUILTIN_BRAIN_AGENT_ID ||
+    ext.id === MOBILE_BRAIN_AGENT_ID ||
+    ext.providerPreset === "brain-channel" ||
+    (Boolean(configuredId) && ext.id === configuredId)
+  );
 }
 
 function renderExternalAgentLocationBadges(
@@ -12029,7 +12056,7 @@ async function setModal(
     document.querySelector<HTMLTextAreaElement>("#modal-group-context-input")?.focus();
   } else if (next.kind === "settings" && snapshot?.platform !== "windows") {
     document.querySelector<HTMLInputElement>("#modal-shortcut-input")?.focus();
-  } else if (next.kind === "remove" || next.kind === "delete-group") {
+  } else if (next.kind === "remove" || next.kind === "delete-group" || next.kind === "remove-ext") {
     document.querySelector<HTMLButtonElement>("#modal-confirm-btn")?.focus();
   } else if (next.kind === "none") {
     window.setTimeout(() => maybeTriggerGlobalAlert(), 60);
@@ -15660,6 +15687,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
           <div class="modal-footer brain-footer">
             <div class="brain-footer-left">
               ${hasSavedBrain ? `<button id="brain-open-direct-btn" class="mini-btn primary-text" type="button" ${saving ? "disabled" : ""}>${tHtml("开始单聊")}</button>` : ""}
+              ${hasSavedBrain ? `<button id="brain-remove-btn" class="mini-btn danger-text" type="button" ${saving ? "disabled" : ""}>${tHtml("移除内置大脑")}</button>` : ""}
               <button id="brain-open-external-btn" class="mini-link-btn" type="button" ${saving ? "disabled" : ""}>${tHtml("其他外部 API/CLI →")}</button>
             </div>
             <div class="brain-footer-right">
@@ -15859,6 +15887,28 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
           <div class="modal-footer">
             <button id="modal-cancel-btn" class="btn" type="button">${tHtml("取消")}</button>
             <button id="modal-confirm-btn" class="btn danger" type="button">${tHtml("确认删除")}</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+  if (modal.kind === "remove-ext") {
+    return `
+      <div class="${modalOverlayClass()}" role="dialog" aria-modal="true">
+        <div class="modal-card">
+          <div class="modal-title">${
+            modal.isBrain
+              ? tHtml("移除内置大脑「{0}」", escapeHtml(modal.ext.name))
+              : tHtml("移除外部成员「{0}」", escapeHtml(modal.ext.name))
+          }</div>
+          <div class="modal-desc">${
+            modal.isBrain
+              ? tHtml("将清空当前设备的内置大脑配置并从对话列表移除。各已登录 AI 账号不受影响，可随时重新配置。")
+              : tHtml("将移除该 API / CLI 成员及其本地直连对话记录，并从相关群聊中移出。")
+          }</div>
+          <div class="modal-footer">
+            <button id="modal-cancel-btn" class="btn" type="button">${tHtml("取消")}</button>
+            <button id="modal-confirm-btn" class="btn danger" type="button">${tHtml("确认移除")}</button>
           </div>
         </div>
       </div>
@@ -18193,7 +18243,9 @@ function renderMobileMessagesTab(state: ManagerSnapshot): string {
             </div>
             <div class="wx-chat-sub">
               <span class="wx-chat-preview ${hasNeedsAuth ? "warn" : ""}">${escapeHtml(preview)}</span>
-              <button class="wx-pin-btn ${pinned ? "pinned" : ""}" data-desktop-pin-id="${escapeHtml(id)}" title="${pinned ? t("取消置顶") : t("置顶会话")}" type="button">${pinned ? t("已置顶") : t("置顶")}</button>
+              <span class="wx-chat-sub-ops">
+                <button class="wx-mob-del-btn" data-delete-group-id="${escapeHtml(g.id)}" title="${tHtml("删除群聊")}" type="button">${ICON_TRASH}</button>
+              </span>
             </div>
           </div>
           ${canDragMobChatRow(pinned) ? `<button class="mob-drag-handle" data-mob-chat-drag-id="${escapeHtml(id)}" data-mob-chat-pinned="${pinned ? "1" : "0"}" title="${tHtml("长按拖动排序")}" aria-label="${tHtml("长按拖动排序")}" type="button">${ICON_GRIP_SIX}</button>` : ""}
@@ -18289,10 +18341,9 @@ function renderMobileMessagesTab(state: ManagerSnapshot): string {
               <span class="wx-brand-tag ${lightweight ? "proto" : "web"}">${escapeHtml(localizeProviderShortName(prov))}${lightweight ? t(" ⚡协议") : t(" · 网页")}</span>
               ${timeText ? `<span class="wx-chat-time">${escapeHtml(timeText)}</span>` : ""}
               ${
-                !preview && !mobEmailLine && !mobProxyPoolPillHtml
+                !preview && !mobEmailLine && !mobProxyPoolPillHtml && presence.state === "offline"
                   ? `<span class="wx-chat-sub-ops">
-                      <button class="wx-pin-btn ${pinned ? "pinned" : ""}" data-desktop-pin-id="${escapeHtml(id)}" title="${pinned ? t("取消置顶") : t("置顶会话")}" type="button">${pinned ? t("已置顶") : t("置顶")}</button>
-                      ${presence.state === "offline" ? `<button class="wx-mob-del-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-remove-uuid="${escapeHtml(acc.uuid)}" title="${tHtml("移除该账号")}" type="button">${ICON_TRASH}</button>` : ""}
+                      <button class="wx-mob-del-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-remove-uuid="${escapeHtml(acc.uuid)}" title="${tHtml("移除该账号")}" type="button">${ICON_TRASH}</button>
                     </span>`
                   : ""
               }
@@ -18303,10 +18354,13 @@ function renderMobileMessagesTab(state: ManagerSnapshot): string {
                   <div class="wx-chat-sub">
                     <span class="wx-chat-preview ${presence.state === "limited" ? "limited" : isAlertSub ? "warn" : ""}">${escapeHtml(preview)}</span>
                     ${!mobEmailLine ? mobProxyPoolPillHtml : ""}
-                    <span class="wx-chat-sub-ops">
-                      <button class="wx-pin-btn ${pinned ? "pinned" : ""}" data-desktop-pin-id="${escapeHtml(id)}" title="${pinned ? t("取消置顶") : t("置顶会话")}" type="button">${pinned ? t("已置顶") : t("置顶")}</button>
-                      ${presence.state === "offline" ? `<button class="wx-mob-del-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-remove-uuid="${escapeHtml(acc.uuid)}" title="${tHtml("移除该账号")}" type="button">${ICON_TRASH}</button>` : ""}
-                    </span>
+                    ${
+                      presence.state === "offline"
+                        ? `<span class="wx-chat-sub-ops">
+                            <button class="wx-mob-del-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-remove-uuid="${escapeHtml(acc.uuid)}" title="${tHtml("移除该账号")}" type="button">${ICON_TRASH}</button>
+                          </span>`
+                        : ""
+                    }
                   </div>
                   ${
                     mobEmailLine
@@ -18323,10 +18377,13 @@ function renderMobileMessagesTab(state: ManagerSnapshot): string {
                           : `<span style="flex:1;min-width:0"></span>`
                       }
                       ${mobProxyPoolPillHtml}
-                      <span class="wx-chat-sub-ops">
-                        <button class="wx-pin-btn ${pinned ? "pinned" : ""}" data-desktop-pin-id="${escapeHtml(id)}" title="${pinned ? t("取消置顶") : t("置顶会话")}" type="button">${pinned ? t("已置顶") : t("置顶")}</button>
-                        ${presence.state === "offline" ? `<button class="wx-mob-del-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-remove-uuid="${escapeHtml(acc.uuid)}" title="${tHtml("移除该账号")}" type="button">${ICON_TRASH}</button>` : ""}
-                      </span>
+                      ${
+                        presence.state === "offline"
+                          ? `<span class="wx-chat-sub-ops">
+                              <button class="wx-mob-del-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-remove-uuid="${escapeHtml(acc.uuid)}" title="${tHtml("移除该账号")}" type="button">${ICON_TRASH}</button>
+                            </span>`
+                          : ""
+                      }
                     </div>
                   `
                   : ""
@@ -18396,7 +18453,9 @@ function renderMobileMessagesTab(state: ManagerSnapshot): string {
             </div>
             <div class="wx-chat-sub">
               <span class="wx-chat-preview">${escapeHtml(preview)}</span>
-              <button class="wx-pin-btn ${pinned ? "pinned" : ""}" data-desktop-pin-id="${escapeHtml(id)}" title="${pinned ? t("取消置顶") : t("置顶会话")}" type="button">${pinned ? t("已置顶") : t("置顶")}</button>
+              <span class="wx-chat-sub-ops">
+                <button class="wx-mob-del-btn" data-remove-ext-id="${escapeHtml(ext.id)}" title="${tHtml("移除")}" type="button">${ICON_TRASH}</button>
+              </span>
             </div>
           </div>
           ${canDragMobChatRow(pinned) ? `<button class="mob-drag-handle" data-mob-chat-drag-id="${escapeHtml(id)}" data-mob-chat-pinned="${pinned ? "1" : "0"}" title="${tHtml("长按拖动排序")}" aria-label="${tHtml("长按拖动排序")}" type="button">${ICON_GRIP_SIX}</button>` : ""}
@@ -18744,6 +18803,7 @@ function renderMobileContactsTab(state: ManagerSnapshot): string {
                                 </div>
                                 <div class="im-chat-preview">${escapeHtml(ext.kind === "openai_api" ? `${ext.model} · ${ext.baseUrl}` : `${ext.command} ${ext.args.join(" ")}`.trim())}</div>
                               </div>
+                              <button class="wx-mob-del-btn" data-remove-ext-id="${escapeHtml(ext.id)}" title="${tHtml("移除")}" type="button">${ICON_TRASH}</button>
                             </div>
                           `
                           )
@@ -23911,7 +23971,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   document.querySelectorAll<HTMLElement>("[data-mobile-ext-chat-id]").forEach((row) => {
     row.addEventListener("click", async (ev) => {
       if (
-        (ev.target as HTMLElement | null)?.closest(".mob-drag-handle, [data-desktop-pin-id]") ||
+        (ev.target as HTMLElement | null)?.closest(".mob-drag-handle, [data-desktop-pin-id], [data-remove-ext-id]") ||
         Date.now() < suppressMobileRowClickUntilMs
       ) {
         return;
@@ -24759,7 +24819,12 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   });
 
   document.querySelectorAll<HTMLElement>("[data-desktop-ext-id]").forEach((row) => {
-    row.addEventListener("click", async () => {
+    row.addEventListener("click", async (ev) => {
+      if (
+        (ev.target as HTMLElement | null)?.closest("[data-desktop-pin-id], [data-remove-ext-id]")
+      ) {
+        return;
+      }
       if (modal.kind !== "none") return;
       const eid = row.dataset.desktopExtId;
       const ext = findDirectExternalAgentById(state, eid);
@@ -25834,10 +25899,25 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     });
   });
 
+  document.querySelectorAll<HTMLElement>("[data-remove-ext-id]").forEach((btn) => {
+    btn.addEventListener("click", async (ev) => {
+      ev.stopPropagation();
+      const eid = btn.dataset.removeExtId;
+      const ext = findDirectExternalAgentById(state, eid);
+      if (ext) {
+        await setModal({
+          kind: "remove-ext",
+          ext,
+          isBrain: isLocalBrainExternalAgent(state, ext),
+        });
+      }
+    });
+  });
+
   document.querySelectorAll<HTMLElement>("[data-select-group-id]").forEach((row) => {
     row.addEventListener("click", async (ev) => {
       if (
-        (ev.target as HTMLElement | null)?.closest(".reorder-stack, .mob-drag-handle, [data-desktop-pin-id]") ||
+        (ev.target as HTMLElement | null)?.closest(".reorder-stack, .mob-drag-handle, [data-desktop-pin-id], [data-delete-group-id]") ||
         Date.now() < suppressMobileRowClickUntilMs
       ) {
         return;
@@ -34157,6 +34237,31 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     }
   });
 
+  document.querySelector("#brain-remove-btn")?.addEventListener("click", async () => {
+    if (modal.kind !== "brain" || modal.saving) return;
+    const channelId = getLocalBrainChannelId(state);
+    const existing =
+      getConfiguredLocalBrainAgent(state) ??
+      findDirectExternalAgentById(state, channelId) ?? {
+        id: channelId,
+        kind: "openai_api" as const,
+        name: isMobilePlatform(state.platform) ? t("本机内置大脑") : t("内置大脑"),
+        baseUrl: "",
+        apiKey: "",
+        model: "",
+        command: "",
+        args: [],
+        workdir: null,
+        createdAtMs: 0,
+        providerPreset: "brain-channel",
+        supportsVision: true,
+        enableComputerUse: false,
+        hostDeviceId: state.localDeviceId || null,
+        hostDeviceName: null,
+      };
+    await setModal({ kind: "remove-ext", ext: existing, isBrain: true });
+  });
+
   document.querySelector("#brain-open-external-btn")?.addEventListener("click", () => {
     if (modal.kind !== "brain" || modal.saving) return;
     void openExternalAgentsModal();
@@ -35933,6 +36038,43 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     } else if (currentModal.kind === "delete-group") {
       await setModal({ kind: "none" });
       await callCommand("delete_group_chat", { groupId: currentModal.group.id });
+    } else if (currentModal.kind === "remove-ext") {
+      const targetExt = currentModal.ext;
+      const isBrain = currentModal.isBrain;
+      await setModal({ kind: "none" });
+      try {
+        const hasPersisted = (snapshot?.externalAgents ?? []).some((e) => e.id === targetExt.id);
+        if (hasPersisted) {
+          await callCommand("delete_external_agent", { id: targetExt.id });
+        }
+        if (isBrain && snapshot) {
+          const channelId = getLocalBrainChannelId(snapshot);
+          if (
+            channelId !== targetExt.id &&
+            (snapshot.externalAgents ?? []).some((e) => e.id === channelId)
+          ) {
+            await callCommand("delete_external_agent", { id: channelId });
+          }
+          const prevCu = snapshot.settings.computerUse;
+          snapshot = await invoke<ManagerSnapshot>("update_computer_use_settings", {
+            settings: {
+              enabled: prevCu?.enabled ?? false,
+              approvalMode: prevCu?.approvalMode ?? "auto_gui_ask_shell",
+              maxSteps: prevCu?.maxSteps ?? 0,
+              appBlocklist: prevCu?.appBlocklist ?? [],
+              appAllowlist: prevCu?.appAllowlist ?? [],
+              allowRemoteControl: prevCu?.allowRemoteControl ?? false,
+              serializeShellAndFile: prevCu?.serializeShellAndFile ?? false,
+              localBrainAgentId: null,
+              localBrainAgentKeys: [],
+            },
+          });
+        }
+        showInlineNotice(isBrain ? t("已移除内置大脑") : t("已移除「{0}」", targetExt.name));
+        rerenderPreservingScroll();
+      } catch (err) {
+        showInlineNotice(t("移除失败：{0}", String(err)));
+      }
     } else if (currentModal.kind === "proxy-pool") {
       if (currentModal.saving) return;
       const lines = currentModal.proxiesDraft

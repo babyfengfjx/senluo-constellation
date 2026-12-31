@@ -13119,6 +13119,7 @@ body.wx-col-resizing * {
 }
 
 .wx-chat-row:hover .wx-chat-del-btn,
+.wx-contact-row:hover .wx-chat-del-btn,
 .wx-chat-del-btn.always-show {
   display: inline-flex;
 }

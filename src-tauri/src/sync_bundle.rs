@@ -210,12 +210,18 @@ pub struct SyncBundlePayload {
   pub deleted_proxy_pools: BTreeMap<String, u64>,
   #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
   pub deleted_accounts: BTreeMap<String, u64>,
+  #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+  pub deleted_groups: BTreeMap<String, u64>,
+  #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+  pub deleted_external_agents: BTreeMap<String, u64>,
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   pub provider_order: Vec<String>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub app_config: Option<SyncAppConfigBundle>,
   #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
   pub platform_profiles: BTreeMap<String, PlatformSyncProfile>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub muse_sub_action_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2874,6 +2880,8 @@ mod tests {
       }],
       deleted_proxy_pools: BTreeMap::new(),
       deleted_accounts: BTreeMap::new(),
+      deleted_groups: BTreeMap::new(),
+      deleted_external_agents: BTreeMap::new(),
       provider_order: Vec::new(),
       app_config: Some(SyncAppConfigBundle {
         computer_use: Some(ComputerUseSettings {
@@ -2906,6 +2914,8 @@ mod tests {
         }),
         ..SyncAppConfigBundle::default()
       }),
+      platform_profiles: BTreeMap::new(),
+      muse_sub_action_id: None,
     };
 
     let encrypted = encrypt_sync_bundle(&payload, "pass1234").expect("encrypt ok");

@@ -239,6 +239,8 @@ impl SessionManager {
       proxy_pools,
       deleted_proxy_pools,
       deleted_accounts,
+      deleted_groups,
+      deleted_external_agents,
       provider_order,
       app_config,
     ) = {
@@ -438,6 +440,8 @@ impl SessionManager {
         std::collections::BTreeMap::new()
       };
       let deleted_accounts = locked.store.settings.deleted_accounts.clone();
+      let deleted_groups = locked.store.settings.deleted_groups.clone();
+      let deleted_external_agents = locked.store.settings.deleted_external_agents.clone();
       (
         accounts,
         group_chats,
@@ -449,6 +453,8 @@ impl SessionManager {
         proxy_pools,
         deleted_proxy_pools,
         deleted_accounts,
+        deleted_groups,
+        deleted_external_agents,
         locked.store.settings.provider_order.clone(),
         app_config,
       )
@@ -687,9 +693,12 @@ impl SessionManager {
         std::collections::BTreeMap::new()
       },
       deleted_accounts,
+      deleted_groups,
+      deleted_external_agents,
       provider_order,
       app_config: shared_app_config,
       platform_profiles,
+      muse_sub_action_id: crate::protocol_muse::discovered_muse_sub_action_id(),
     };
     Ok((payload, cookie_account_count))
   }
@@ -754,6 +763,10 @@ impl SessionManager {
     let my_class = Self::platform_class_name(platform::current_platform_name());
     let is_cross_platform_bundle =
       Self::platform_class_name(&payload.source_platform) != my_class;
+
+    if let Some(aid) = payload.muse_sub_action_id.take() {
+      crate::protocol_muse::set_muse_sub_action_id(aid);
+    }
 
     // 1) 原样保留另一端的专属舱（desktop ↔ mobile 的浏览器 Cookie/localStorage 互不解析、互不覆盖）
     let incoming_profiles = std::mem::take(&mut payload.platform_profiles);
@@ -1723,9 +1736,72 @@ impl SessionManager {
         }
       }
 
+      // 同步外部成员/内置大脑删除墓碑
+      for (del_id, del_ts) in payload.deleted_external_agents {
+        let clean_id = del_id.trim().to_string();
+        if clean_id.is_empty() || del_ts == 0 {
+          continue;
+        }
+        let entry = locked
+          .store
+          .settings
+          .deleted_external_agents
+          .entry(clean_id)
+          .or_insert(0);
+        if del_ts > *entry {
+          *entry = del_ts;
+        }
+      }
+      if locked.store.settings.deleted_external_agents.len() > 500 {
+        let mut by_ts: Vec<(String, u64)> = locked
+          .store
+          .settings
+          .deleted_external_agents
+          .iter()
+          .map(|(k, v)| (k.clone(), *v))
+          .collect();
+        by_ts.sort_by(|a, b| b.1.cmp(&a.1));
+        by_ts.truncate(500);
+        locked.store.settings.deleted_external_agents = by_ts.into_iter().collect();
+      }
+      let deleted_ext_snapshot = locked.store.settings.deleted_external_agents.clone();
+      if !deleted_ext_snapshot.is_empty() {
+        let removed_ext_keys: Vec<AccountKey> = locked
+          .store
+          .external_agents
+          .iter()
+          .filter(|e| {
+            deleted_ext_snapshot
+              .get(&e.id)
+              .is_some_and(|&del_ts| del_ts >= e.created_at_ms)
+          })
+          .map(|e| e.account_key())
+          .collect();
+        if !removed_ext_keys.is_empty() {
+          locked.store.external_agents.retain(|e| {
+            !deleted_ext_snapshot
+              .get(&e.id)
+              .is_some_and(|&del_ts| del_ts >= e.created_at_ms)
+          });
+          if locked
+            .active_slot
+            .as_ref()
+            .is_some_and(|s| removed_ext_keys.contains(&s.account_key))
+          {
+            locked.active_slot = None;
+          }
+        }
+      }
+
       let local_dev_id = locked.store.settings.webdav.ensure_device_id();
       for ext in payload.external_agents {
         if ext.id.trim().is_empty() || ext.name.trim().is_empty() {
+          continue;
+        }
+        if deleted_ext_snapshot
+          .get(ext.id.trim())
+          .is_some_and(|&del_ts| del_ts >= ext.created_at_ms)
+        {
           continue;
         }
         let remote_hosted = ext
@@ -1852,6 +1928,51 @@ impl SessionManager {
         }
       }
 
+      // 同步群聊删除墓碑：防止已删除群聊被旧快照复活
+      for (del_gid, del_ts) in payload.deleted_groups {
+        let clean_gid = del_gid.trim().to_string();
+        if clean_gid.is_empty() || del_ts == 0 {
+          continue;
+        }
+        let entry = locked
+          .store
+          .settings
+          .deleted_groups
+          .entry(clean_gid)
+          .or_insert(0);
+        if del_ts > *entry {
+          *entry = del_ts;
+        }
+      }
+      if locked.store.settings.deleted_groups.len() > 500 {
+        let mut by_ts: Vec<(String, u64)> = locked
+          .store
+          .settings
+          .deleted_groups
+          .iter()
+          .map(|(k, v)| (k.clone(), *v))
+          .collect();
+        by_ts.sort_by(|a, b| b.1.cmp(&a.1));
+        by_ts.truncate(500);
+        locked.store.settings.deleted_groups = by_ts.into_iter().collect();
+      }
+      let deleted_groups_snapshot = locked.store.settings.deleted_groups.clone();
+      if !deleted_groups_snapshot.is_empty() {
+        let before_groups = locked.store.group_chats.len();
+        locked.store.group_chats.retain(|g| {
+          !deleted_groups_snapshot
+            .get(&g.id)
+            .is_some_and(|&del_ts| del_ts >= g.created_at_ms)
+        });
+        if locked.store.group_chats.len() != before_groups
+          && locked.active_group_id.as_ref().is_some_and(|aid| {
+            !locked.store.group_chats.iter().any(|g| &g.id == aid)
+          })
+        {
+          locked.active_group_id = locked.store.group_chats.first().map(|g| g.id.clone());
+        }
+      }
+
       let mut incoming_group_order: HashMap<String, usize> = HashMap::new();
       for (idx, grp) in payload.group_chats.iter().enumerate() {
         let gid = grp.id.trim();
@@ -1862,6 +1983,12 @@ impl SessionManager {
 
       for mut grp in payload.group_chats {
         if grp.id.trim().is_empty() || grp.name.trim().is_empty() {
+          continue;
+        }
+        if deleted_groups_snapshot
+          .get(grp.id.trim())
+          .is_some_and(|&del_ts| del_ts >= grp.created_at_ms)
+        {
           continue;
         }
         let accs_snapshot = locked.store.accounts.clone();
@@ -4717,7 +4844,17 @@ impl SessionManager {
               }
             }
           }
-          crate::self_hosted_sync::SyncEventPayload::GroupDelete { group_id, .. } => {
+          crate::self_hosted_sync::SyncEventPayload::GroupDelete { group_id, deleted_at_ms } => {
+            let ts = deleted_at_ms.max(now_ms());
+            let entry = locked
+              .store
+              .settings
+              .deleted_groups
+              .entry(group_id.clone())
+              .or_insert(0);
+            if ts > *entry {
+              *entry = ts;
+            }
             let before = locked.store.group_chats.len();
             locked.store.group_chats.retain(|g| g.id != group_id);
             if locked.store.group_chats.len() != before {

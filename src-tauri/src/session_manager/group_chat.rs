@@ -866,8 +866,27 @@ impl SessionManager {
         .position(|g| g.id == group_id)
         .ok_or_else(|| "未找到对应的群聊".to_string())?;
       let removed = locked.store.group_chats.remove(idx);
+      let del_ts = now_ms();
+      locked
+        .store
+        .settings
+        .deleted_groups
+        .insert(group_id.clone(), del_ts);
+      if locked.store.settings.deleted_groups.len() > 500 {
+        let mut by_ts: Vec<(String, u64)> = locked
+          .store
+          .settings
+          .deleted_groups
+          .iter()
+          .map(|(k, v)| (k.clone(), *v))
+          .collect();
+        by_ts.sort_by(|a, b| b.1.cmp(&a.1));
+        by_ts.truncate(500);
+        locked.store.settings.deleted_groups = by_ts.into_iter().collect();
+      }
       if let Err(err) = locked.persist_metadata() {
         locked.store.group_chats.insert(idx, removed);
+        locked.store.settings.deleted_groups.remove(&group_id);
         return Err(err);
       }
       let removed_msgs = removed.messages;
@@ -880,7 +899,7 @@ impl SessionManager {
         group_id.clone(),
         crate::self_hosted_sync::SyncEventPayload::GroupDelete {
           group_id: group_id.clone(),
-          deleted_at_ms: now_ms(),
+          deleted_at_ms: del_ts,
         },
       );
       #[cfg(desktop)]
@@ -1211,6 +1230,7 @@ impl SessionManager {
 
     let prev_agents = locked.store.external_agents.clone();
     let prev_groups = locked.store.group_chats.clone();
+    let record_id = record.id.clone();
     if let Some(pos) = existing_pos {
       let old_key = locked.store.external_agents[pos].account_key();
       let new_key = record.account_key();
@@ -1237,6 +1257,11 @@ impl SessionManager {
     } else {
       locked.store.external_agents.push(record);
     }
+    locked
+      .store
+      .settings
+      .deleted_external_agents
+      .remove(&record_id);
 
     if let Err(err) = locked.persist_metadata() {
       locked.store.external_agents = prev_agents;
@@ -1261,6 +1286,23 @@ impl SessionManager {
     let previous = locked.store.clone();
 
     locked.store.external_agents.remove(pos);
+    locked
+      .store
+      .settings
+      .deleted_external_agents
+      .insert(norm_id.clone(), now_ms());
+    if locked.store.settings.deleted_external_agents.len() > 500 {
+      let mut by_ts: Vec<(String, u64)> = locked
+        .store
+        .settings
+        .deleted_external_agents
+        .iter()
+        .map(|(k, v)| (k.clone(), *v))
+        .collect();
+      by_ts.sort_by(|a, b| b.1.cmp(&a.1));
+      by_ts.truncate(500);
+      locked.store.settings.deleted_external_agents = by_ts.into_iter().collect();
+    }
     locked.store.cue_direct_chats.retain(|c| {
       !(c.provider_id.as_ref() == Some(&removed_key.provider_id)
         && c.account_uuid == removed_key.uuid)
@@ -1275,6 +1317,7 @@ impl SessionManager {
       locked.store = previous;
       return Err(err);
     }
+    self.mark_store_dirty();
     if locked.active_slot.as_ref().is_some_and(|s| s.account_key == removed_key) {
       locked.active_slot = None;
     }
